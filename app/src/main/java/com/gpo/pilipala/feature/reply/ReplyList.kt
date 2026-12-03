@@ -165,7 +165,7 @@ fun ReplyList(
             repeat(2) { withFrameNanos { } }
             val info = listState.layoutInfo
             if (info.visibleItemsInfo.any { it.key == KEY_COMPOSE }) return@collect
-            val composeIndex = info.totalItemsCount - 1 - vm.shownItems.size - vm.shownTop.size - 1
+            val composeIndex = info.totalItemsCount - 1 - vm.shownItems.size - vm.shownTop.size - (if (vm.anchored != null) 1 else 0) - 1
             if (composeIndex >= 0) listState.animateScrollToItem(composeIndex)
         }
     }
@@ -286,7 +286,7 @@ private fun CommentList(
 
     Box(modifier) {
         RefreshBox(
-            isRefreshing = pager.isRefreshing && pager.items.isNotEmpty(),
+            isRefreshing = pager.isRefreshing && vm.shownItems.isNotEmpty(),
             onRefresh = vm::refresh,
             modifier = Modifier.fillMaxSize(),
             indicatorPadding = PaddingValues(top = contentPadding.calculateTopPadding()),
