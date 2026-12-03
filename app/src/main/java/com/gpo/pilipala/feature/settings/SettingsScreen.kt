@@ -124,7 +124,13 @@ private fun SettingsList(
             label = null,
             user = user,
             onLogin = { nav.push(Route.Login) },
-            onProfile = { u -> nav.push(Route.Member(u.mid, u.face, u.name)) },
+            onProfile = {
+                if (nav.backStack.getOrNull(nav.backStack.size - 2) == Route.MyHome) {
+                    nav.pop()
+                } else {
+                    nav.push(Route.MyHome)
+                }
+            },
         )
         OpenLinksCard(linkState)
 

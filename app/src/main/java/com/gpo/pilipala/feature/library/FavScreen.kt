@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -18,6 +19,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
@@ -30,7 +33,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.gpo.pilipala.core.account.Account
+import com.gpo.pilipala.feature.sources.BilibiliAvatar
 import com.gpo.pilipala.ui.components.LocalBottomBarInset
+import com.gpo.pilipala.ui.components.useSideRail
 import com.gpo.pilipala.ui.shell.LocalTabReselect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -143,9 +148,23 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
         LaunchedEffect(reselect) { reselect.collect { gridState.animateScrollToItem(0) } }
     }
 
+    val showMineShortcut = asTab && !useSideRail()
     LibraryScaffold(
         title = if (vm.isOwner) "我的收藏" else "收藏",
         showBack = !asTab,
+        navigationIcon = if (showMineShortcut) {
+            {
+                IconButton(
+                    onClick = { nav.push(Route.MyHome) },
+                    shapes = IconButtonDefaults.shapes(),
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    BilibiliAvatar(32.dp)
+                }
+            }
+        } else {
+            null
+        },
         floatingActionButton = {
             if (vm.isOwner && BiliClient.isLoggedIn) {
                 ExtendedFloatingActionButton(

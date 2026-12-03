@@ -75,7 +75,6 @@ import com.gpo.pilipala.core.net.arr
 import com.gpo.pilipala.core.net.asObj
 import com.gpo.pilipala.core.net.int
 import com.gpo.pilipala.core.net.objects
-import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.core.util.Fmt
 import com.gpo.pilipala.feature.library.FavFolder
 import com.gpo.pilipala.feature.library.FolderCard
@@ -92,7 +91,6 @@ import com.gpo.pilipala.ui.components.seam.seamGraphic
 import com.gpo.pilipala.ui.components.seam.seamText
 import com.gpo.pilipala.ui.components.seam.seamViewport
 import com.gpo.pilipala.ui.components.widthClass
-import com.gpo.pilipala.ui.theme.LocalPiliDark
 import com.gpo.pilipala.ui.theme.YoinContainerShapes
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
@@ -142,7 +140,6 @@ private val MineTiles = listOf(
     MineTile("离线缓存", YoinSymbols.Download, Route.Downloads),
     MineTile("我的订阅", YoinSymbols.LibraryAdded, Route.Subscription(0)),
     MineTile("消息", YoinSymbols.Mail, Route.Messages),
-    MineTile("设置", YoinSymbols.Settings, Route.Settings),
 )
 
 @Composable
@@ -186,14 +183,14 @@ fun MineScreen(asPage: Boolean = false) {
                     ProfileSection(user)
                 }
                 Column(Modifier.weight(0.58f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                    TileGrid(columns = 4)
+                    TileGrid(columns = 3)
                     FolderSection(vm, user)
                 }
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
                 ProfileSection(user)
-                TileGrid(columns = if (width == WidthClass.Medium) 7 else 3)
+                TileGrid(columns = if (width == WidthClass.Medium) 6 else 3)
                 FolderSection(vm, user)
             }
         }
@@ -203,8 +200,6 @@ fun MineScreen(asPage: Boolean = false) {
 @Composable
 private fun MineTopRow(asPage: Boolean) {
     val nav = LocalNavigator.current
-    val dark = LocalPiliDark.current
-    val haptics = LocalHapticFeedback.current
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).seamText(),
         horizontalArrangement = Arrangement.End,
@@ -219,22 +214,14 @@ private fun MineTopRow(asPage: Boolean) {
         }
         IconButton(
             onClick = {
-                haptics.performHapticFeedback(if (dark) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
-                AppSettings.set(AppSettings.themeMode, if (dark) 1 else 2)
+                if (nav.backStack.getOrNull(nav.backStack.size - 2) == Route.Settings) {
+                    nav.pop()
+                } else {
+                    nav.push(Route.Settings)
+                }
             },
             shapes = IconButtonDefaults.shapes(),
         ) {
-            val enterFade = YoinMotion.defaultEffectsSpec<Float>()
-            val exitFade = YoinMotion.fastEffectsSpec<Float>()
-            AnimatedContent(
-                targetState = dark,
-                transitionSpec = { fadeIn(enterFade) togetherWith fadeOut(exitFade) },
-                label = "themeIcon",
-            ) { d ->
-                Icon(if (d) YoinSymbols.LightMode else YoinSymbols.DarkMode, contentDescription = if (d) "浅色" else "深色")
-            }
-        }
-        IconButton(onClick = { nav.push(Route.Settings) }, shapes = IconButtonDefaults.shapes()) {
             Icon(YoinSymbols.Settings, contentDescription = "设置")
         }
     }
