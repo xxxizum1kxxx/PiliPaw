@@ -296,6 +296,7 @@ private fun HomeHeader(
             AvatarMenuCapsule(
                 progress = progress,
                 width = lerp(AvatarMenuHeight, openWidth, p),
+                openWidth = openWidth,
                 onSettings = {
                     onMenuOpenChange(false)
                     nav.push(Route.Settings)

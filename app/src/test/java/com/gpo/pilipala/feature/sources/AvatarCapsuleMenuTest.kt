@@ -23,6 +23,14 @@ class AvatarCapsuleMenuTest {
     }
 
     @Test
+    fun themeModeShortLabelsMatchModes() {
+        assertEquals("自动", themeModeShortLabel(0))
+        assertEquals("浅色", themeModeShortLabel(1))
+        assertEquals("深色", themeModeShortLabel(2))
+        assertEquals("自动", themeModeShortLabel(-1))
+    }
+
+    @Test
     fun openWidthLeavesRoomForRoundSearchAndMessages() {
         // Header inner width = screen width − 16dp (8dp sides): menu = W − 140dp.
         assertEquals(253f, avatarMenuOpenWidth(393f - 16f), 1e-4f)

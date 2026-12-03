@@ -9,8 +9,12 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,12 +22,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
@@ -42,7 +48,6 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import com.gpo.pilipala.core.settings.AppSettings
-import com.gpo.pilipala.ui.components.rememberToast
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
 
@@ -65,6 +70,12 @@ internal fun themeModeLabel(mode: Int): String = when (mode) {
     else -> "跟随系统"
 }
 
+internal fun themeModeShortLabel(mode: Int): String = when (mode) {
+    1 -> "浅色"
+    2 -> "深色"
+    else -> "自动"
+}
+
 /** The avatar menu's height, and its width when folded down to the avatar alone. */
 internal val AvatarMenuHeight = 56.dp
 
@@ -80,15 +91,16 @@ internal fun avatarMenuActionAlpha(progress: Float, start: Float, span: Float): 
     ((progress - start) / span).coerceIn(0f, 1f)
 
 /**
- * The avatar menu: a 56dp pill grown out of the avatar to [width], holding the avatar (in its
- * 56dp slot), the theme cycle, 设置 and a collapse chevron. Everything is driven by the one
- * [progress] of the global spatial spring: the actions sit still and are uncovered by the pill's
- * clip as it grows. [mirror] grows it leftward (avatar on the right).
+ * The avatar menu: a 56dp pill grown out of the avatar to [width] (settled full width [openWidth]),
+ * holding the avatar, the theme cycle button with short label, 设置 button with label, and a
+ * collapse chevron. Everything is driven by the one [progress] of the global spatial spring: the
+ * actions sit still and are uncovered by the pill's clip as it grows. [mirror] grows it leftward.
  */
 @Composable
 internal fun AvatarMenuCapsule(
     progress: Float,
     width: Dp,
+    openWidth: Dp,
     onSettings: () -> Unit,
     onCollapse: () -> Unit,
     modifier: Modifier = Modifier,
@@ -98,11 +110,23 @@ internal fun AvatarMenuCapsule(
     avatar: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    val toast = rememberToast()
     val themeMode by AppSettings.themeMode.state.collectAsState()
     val actionAlpha = avatarMenuActionAlpha(progress, start = 0.2f, span = 0.5f)
     val collapseAlpha = avatarMenuActionAlpha(progress, start = 0.35f, span = 0.4f)
     val interactive = progress > 0.5f
+
+    val tight = openWidth < 240.dp
+    val buttonPadH = if (tight) 6.dp else 10.dp
+    val iconSize = if (tight) 16.dp else 18.dp
+    val iconGap = if (tight) 3.dp else 4.dp
+    val labelStyle = if (tight) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge
+    val buttonColors = ButtonDefaults.filledTonalButtonColors(
+        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+        disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+    )
+
     Surface(
         modifier = modifier.width(width.coerceAtLeast(AvatarMenuHeight)).height(AvatarMenuHeight),
         shape = CircleShape,
@@ -111,22 +135,17 @@ internal fun AvatarMenuCapsule(
     ) {
         Box(Modifier.fillMaxSize()) {
             val theme: @Composable () -> Unit = {
-                FilledTonalIconButton(
+                FilledTonalButton(
                     onClick = {
                         val next = nextThemeMode(themeMode)
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                         AppSettings.set(AppSettings.themeMode, next)
-                        toast(themeModeLabel(next))
                     },
                     enabled = interactive,
-                    shapes = IconButtonDefaults.shapes(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                    modifier = Modifier.size(40.dp).graphicsLayer { alpha = actionAlpha },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = buttonColors,
+                    contentPadding = PaddingValues(horizontal = buttonPadH, vertical = 0.dp),
+                    modifier = Modifier.height(40.dp).graphicsLayer { alpha = actionAlpha },
                 ) {
                     val enterFade = YoinMotion.defaultEffectsSpec<Float>()
                     val exitFade = YoinMotion.fastEffectsSpec<Float>()
@@ -139,54 +158,90 @@ internal fun AvatarMenuCapsule(
                         },
                         label = "avatarMenuTheme",
                     ) { mode ->
-                        Icon(
-                            when (mode) {
-                                1 -> YoinSymbols.LightMode
-                                2 -> YoinSymbols.DarkMode
-                                else -> YoinSymbols.Brightness
-                            },
-                            contentDescription = themeModeLabel(mode),
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(iconGap),
+                        ) {
+                            Icon(
+                                when (mode) {
+                                    1 -> YoinSymbols.LightMode
+                                    2 -> YoinSymbols.DarkMode
+                                    else -> YoinSymbols.Brightness
+                                },
+                                contentDescription = themeModeLabel(mode),
+                                modifier = Modifier.size(iconSize),
+                            )
+                            Text(
+                                themeModeShortLabel(mode),
+                                style = labelStyle,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }
             val settings: @Composable () -> Unit = {
-                FilledTonalIconButton(
+                FilledTonalButton(
                     onClick = onSettings,
                     enabled = interactive,
-                    shapes = IconButtonDefaults.shapes(),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        disabledContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        disabledContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                    modifier = Modifier.size(40.dp).graphicsLayer { alpha = actionAlpha },
+                    shapes = ButtonDefaults.shapes(),
+                    colors = buttonColors,
+                    contentPadding = PaddingValues(horizontal = buttonPadH, vertical = 0.dp),
+                    modifier = Modifier.height(40.dp).graphicsLayer { alpha = actionAlpha },
                 ) {
-                    Icon(YoinSymbols.Settings, contentDescription = "设置", modifier = Modifier.size(20.dp))
+                    Icon(YoinSymbols.Settings, contentDescription = null, modifier = Modifier.size(iconSize))
+                    Spacer(Modifier.width(iconGap))
+                    Text("设置", style = labelStyle, maxLines = 1, softWrap = false)
                 }
             }
+
             // Fixed layout (never squeezed): the pill's clip uncovers it as it grows.
             Row(
                 modifier = Modifier
                     .align(if (mirror) Alignment.CenterEnd else Alignment.CenterStart)
-                    .wrapContentWidth(align = if (mirror) Alignment.End else Alignment.Start, unbounded = true),
+                    .wrapContentWidth(align = if (mirror) Alignment.End else Alignment.Start, unbounded = true)
+                    .width(openWidth.coerceAtLeast(AvatarMenuHeight))
+                    .fillMaxHeight(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val slot: @Composable () -> Unit = {
-                    Box(Modifier.size(AvatarMenuHeight), contentAlignment = Alignment.Center) { avatar() }
+                val avatarSlot: @Composable () -> Unit = {
+                    Box(
+                        Modifier
+                            .padding(start = if (mirror) 0.dp else 4.dp, end = if (mirror) 4.dp else 0.dp)
+                            .size(48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        avatar()
+                    }
                 }
+                val actionsRow: @Composable () -> Unit = {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (mirror) {
+                            settings()
+                            theme()
+                        } else {
+                            theme()
+                            settings()
+                        }
+                    }
+                }
+                val collapseReserve: @Composable () -> Unit = { Spacer(Modifier.width(44.dp)) }
                 if (mirror) {
-                    settings()
-                    theme()
-                    slot()
+                    collapseReserve()
+                    actionsRow()
+                    avatarSlot()
                 } else {
-                    slot()
-                    theme()
-                    settings()
+                    avatarSlot()
+                    actionsRow()
+                    collapseReserve()
                 }
             }
+
             // Only composed once it starts to show: folded, it would sit over the avatar and take its taps.
             if (collapseAlpha > 0f) IconButton(
                 onClick = {
@@ -197,8 +252,8 @@ internal fun AvatarMenuCapsule(
                 shapes = IconButtonDefaults.shapes(),
                 modifier = Modifier
                     .align(if (mirror) Alignment.CenterStart else Alignment.CenterEnd)
-                    .padding(horizontal = 4.dp)
-                    .size(48.dp)
+                    .padding(horizontal = 2.dp)
+                    .size(44.dp)
                     .graphicsLayer { alpha = collapseAlpha },
             ) {
                 Icon(
@@ -257,6 +312,7 @@ internal fun AvatarMenuPopup(
             AvatarMenuCapsule(
                 progress = progress,
                 width = lerp(AvatarMenuHeight, RailMenuWidth, progress.coerceIn(0f, 1f)),
+                openWidth = RailMenuWidth,
                 onSettings = onSettings,
                 onCollapse = onDismiss,
                 mirror = end,

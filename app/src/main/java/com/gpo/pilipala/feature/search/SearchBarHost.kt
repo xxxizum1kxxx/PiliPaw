@@ -402,7 +402,7 @@ private fun SearchInputField(
     val enter = YoinMotion.defaultEffectsSpec<Float>()
     val exit = YoinMotion.fastEffectsSpec<Float>()
     val scaleEnter = YoinMotion.fastSpatialSpec<Float>()
-    // Squeezed into a round button: the hint fades and the 48dp-slot leading icon slides 4dp to the circle's centre.
+    // Squeezed into a round button: only the placeholder fades out (leadingIcon is already centered at 28dp).
     val squeeze = { if (open) 0f else compact().coerceIn(0f, 1f) }
     // Full width up to a reading width, centred: the expanded field on a tablet lines up with the content.
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -433,7 +433,6 @@ private fun SearchInputField(
                             (fadeOut(exit) + scaleOut(scaleEnter, targetScale = 0.6f))
                     },
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.graphicsLayer { translationX = 4.dp.toPx() * squeeze() },
                     label = "searchLeading",
                 ) { isOpen ->
                     if (isOpen) {
