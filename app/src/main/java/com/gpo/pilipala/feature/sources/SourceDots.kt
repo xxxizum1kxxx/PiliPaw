@@ -76,7 +76,6 @@ fun SourceDots(
                 openHome()
             },
             onSettings = {
-                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                 dismissInstant = true
                 expanded = false
                 openSettings()

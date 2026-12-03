@@ -183,7 +183,10 @@ internal fun AvatarMenuCapsule(
             }
             val settings: @Composable () -> Unit = {
                 FilledTonalButton(
-                    onClick = onSettings,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        onSettings()
+                    },
                     enabled = interactive,
                     shapes = ButtonDefaults.shapes(),
                     colors = buttonColors,
