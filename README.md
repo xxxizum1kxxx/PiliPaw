@@ -1,19 +1,21 @@
 # PiliPaw
 
-PiliPaw (霹雳啵) is a Jetpack Compose rewrite of PiliPala, the Flutter Bilibili client by guozhigq ([guozhigq/pilipala](https://github.com/guozhigq/pilipala)); it is not related to PiliPawa (噼哩啪哇).
+PiliPaw (霹雳啵) is a Jetpack Compose rewrite of PiliPala, the Flutter Bilibili client by guozhigq ([guozhigq/pilipala](https://github.com/guozhigq/pilipala)); it is not related to PiliPawa (噼哩啪哇). Originally created by [p2o51](https://github.com/p2o51/PiliPaw), this repository (`rev2`, package `io.github.xxxizum1kxxx.pilipaw`) is now maintained by [xxxizum1kxxx](https://github.com/xxxizum1kxxx/PiliPaw).
 
 A third-party Bilibili client, with YouTube alongside it (via PipePipeExtractor), in the Yoin design language: Material 3 Expressive, system dynamic color with cover-driven palettes on detail pages, Google Sans Flex, continuous corners, spring motion, Yoin Symbols.
 
-基于 [guozhigq/pilipala](https://github.com/guozhigq/pilipala)（PiliPala）重写。PiliPaw 以 GPL-3.0 发布，见 [LICENSE](LICENSE)。
+基于 [p2o51/PiliPaw](https://github.com/p2o51/PiliPaw) 与 [guozhigq/pilipala](https://github.com/guozhigq/pilipala)（PiliPala）继续维护（包名 `io.github.xxxizum1kxxx.pilipaw`，可与原版共存）。PiliPaw 以 GPL-3.0 发布，见 [LICENSE](LICENSE)。
 
 ## Build
 
 ```sh
-git clone --recursive https://github.com/p2o51/PiliPaw.git            # PipePipeExtractor is a submodule
+git clone --recursive https://github.com/xxxizum1kxxx/PiliPaw.git      # PipePipeExtractor is a submodule
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 ./gradlew :app:assembleDebug        # debug
-./gradlew :app:assembleRelease      # release, signed with the debug key
+./gradlew :app:assembleRelease      # release (uses keystore.properties or env vars; falls back to debug key)
 ```
+
+For signed release builds, create a git-ignored `keystore.properties` in the repo root (with `storeFile`, `storePassword`, `keyAlias`, `keyPassword`) or export `PILIPAW_STORE_FILE`, `PILIPAW_STORE_PASSWORD`, `PILIPAW_KEY_ALIAS`, and `PILIPAW_KEY_PASSWORD`.
 
 Requires the Android SDK (compileSdk 36). Icons come from [Yoin Symbols](https://github.com/p2o51/yoin-symbols): Gradle builds it from source from a checkout at `../yoin-symbols` (`git clone https://github.com/p2o51/yoin-symbols ../yoin-symbols`; `git -C ../yoin-symbols pull` picks up icon updates). The build stops without that checkout. `flutter-src/` (the original Flutter source, used as a reference) is git-ignored.
 
@@ -27,6 +29,7 @@ Requires the Android SDK (compileSdk 36). Icons come from [Yoin Symbols](https:/
 
 ## Credits
 
+- [p2o51/PiliPaw](https://github.com/p2o51/PiliPaw) by Chen Wuyi / p2o51 (GPL-3.0) — the original Jetpack Compose PiliPaw codebase and Yoin design implementation.
 - [PiliPala](https://github.com/guozhigq/pilipala) by guozhigq (GPL-3.0) — the original app this is rewritten from: API usage and feature set.
 - [bilibili-accelerator](https://github.com/realzza/bilibili-accelerator) (MIT) — the line-switching approach used in `feature/player/cdn`.
 - [bilibili-API-collect](https://github.com/SocialSisterYi/bilibili-API-collect) — API documentation.

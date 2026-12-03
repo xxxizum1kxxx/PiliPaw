@@ -7,7 +7,7 @@ OUT=${TMPDIR:-/tmp}/miniplayer-shots
 mkdir -p $OUT
 case $1 in
   install) $A install -r ${0:A:h}/../../app/build/outputs/apk/debug/app-debug.apk ;;
-  start) $A shell logcat -c; $A shell am start -n com.gpo.pilipala/.MainActivity ;;
+  start) $A shell logcat -c; $A shell am start -n io.github.xxxizum1kxxx.pilipaw/com.gpo.pilipala.MainActivity ;;
   log) $A shell logcat -d -s PiliMini:D ;;
   shot) $A exec-out screencap -p > $OUT/$2.png && sips -Z 900 $OUT/$2.png --out $OUT/$2-s.png >/dev/null && echo $OUT/$2-s.png ;;
   tap) $A shell input tap $2 $3 ;;

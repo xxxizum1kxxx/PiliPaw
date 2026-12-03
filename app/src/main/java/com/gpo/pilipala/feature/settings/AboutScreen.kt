@@ -51,7 +51,9 @@ import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.pilipala.ui.theme.YoinMotionRole
 import com.gpo.yoin.symbols.YoinSymbols
 
-private const val RepoUrl = "https://github.com/guozhigq/pilipala"
+private const val RepoUrl = "https://github.com/xxxizum1kxxx/PiliPaw"
+private const val OriginalPiliPawUrl = "https://github.com/p2o51/PiliPaw"
+private const val PiliPalaUrl = "https://github.com/guozhigq/pilipala"
 private const val LicenseUrl = "https://www.gnu.org/licenses/gpl-3.0.html"
 
 @Composable
@@ -69,10 +71,19 @@ internal fun AboutContent(showBack: Boolean) {
         SettingsGroup("致谢") {
             item {
                 SettingsItem(
+                    title = "原项目 p2o51/PiliPaw",
+                    icon = YoinSymbols.Code,
+                    summary = "github.com/p2o51/PiliPaw",
+                    onClick = { open(OriginalPiliPawUrl) },
+                    trailing = { LaunchGlyph() },
+                )
+            }
+            item {
+                SettingsItem(
                     title = "基于 guozhigq/pilipala（PiliPala）重写",
                     icon = YoinSymbols.Code,
                     summary = "github.com/guozhigq/pilipala",
-                    onClick = { open(RepoUrl) },
+                    onClick = { open(PiliPalaUrl) },
                     trailing = { LaunchGlyph() },
                 )
             }
@@ -101,6 +112,15 @@ internal fun AboutContent(showBack: Boolean) {
                     title = "版本",
                     icon = YoinSymbols.Info,
                     trailing = { ValueLabel("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})") },
+                )
+            }
+            item {
+                SettingsItem(
+                    title = "项目仓库",
+                    icon = YoinSymbols.Code,
+                    summary = "github.com/xxxizum1kxxx/PiliPaw",
+                    onClick = { open(RepoUrl) },
+                    trailing = { LaunchGlyph() },
                 )
             }
             item { UpdateItem(open) }
@@ -150,7 +170,7 @@ private fun UpdateItem(open: (String) -> Unit) {
 }
 
 internal object UpdateCheck {
-    private const val LatestUrl = "https://api.github.com/repos/p2o51/PiliPaw/releases/latest"
+    private const val LatestUrl = "https://api.github.com/repos/xxxizum1kxxx/PiliPaw/releases/latest"
 
     sealed interface State {
         data object Idle : State
