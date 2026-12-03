@@ -6,6 +6,7 @@ import com.gpo.pilipala.core.util.IdUtils
 import com.gpo.pilipala.core.util.ScopeErrors
 import com.gpo.pilipala.feature.player.cdn.CdnHosts
 import com.gpo.pilipala.feature.player.cdn.CdnRouter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,7 @@ internal object PlayUrlPrefetch {
     private class Entry(val key: String, val at: Long, val info: Deferred<PlayInfo>)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + ScopeErrors)
-    @Volatile private var entry: Entry? = null
+    private var entry: Entry? = null
 
     private fun keyOf(t: PlayTarget, qn: Int): String {
         val bv = t.bvid.ifEmpty { if (t.aid > 0) IdUtils.av2bv(t.aid) else "" }
@@ -43,18 +44,45 @@ internal object PlayUrlPrefetch {
         val t = PlayTarget(bvid = bvid, aid = aid, cid = cid)
         val qn = AppSettings.defaultVideoQuality.value
         val key = keyOf(t, qn)
-        entry?.let { if (it.key == key && System.currentTimeMillis() - it.at < TTL_MS) return }
-        val info = scope.async { PlayUrlApi.fetch(t, qn) }
-        entry = Entry(key, System.currentTimeMillis(), info)
+        val now = System.currentTimeMillis()
+        val info = synchronized(this) {
+            val cur = entry
+            if (cur != null && cur.key == key && now - cur.at < TTL_MS && !cur.info.isCancelled) {
+                return
+            }
+            scope.async { PlayUrlApi.fetch(t, qn) }.also { deferred ->
+                entry = Entry(key, now, deferred)
+                deferred.invokeOnCompletion { cause ->
+                    if (cause != null) {
+                        synchronized(this) {
+                            if (entry?.info === deferred) entry = null
+                        }
+                    }
+                }
+            }
+        }
         scope.launch { runCatching { preconnect(info.await(), qn) } }
     }
 
     /** The prefetched answer for [t] at [qn] (awaited if still in flight), or a fresh fetch. */
     suspend fun take(t: PlayTarget, qn: Int): PlayInfo {
-        val e = entry
-        if (e != null && e.key == keyOf(t, qn) && System.currentTimeMillis() - e.at < TTL_MS) {
-            entry = null
-            runCatching { e.info.await() }.onSuccess { return it }
+        val key = keyOf(t, qn)
+        val now = System.currentTimeMillis()
+        val e = synchronized(this) {
+            val cur = entry
+            if (cur != null && cur.key == key && now - cur.at < TTL_MS) {
+                entry = null
+                cur
+            } else null
+        }
+        if (e != null) {
+            try {
+                return e.info.await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Fall through to a fresh fetch.
+            }
         }
         return PlayUrlApi.fetch(t, qn)
     }
@@ -77,12 +105,21 @@ internal object PlayUrlPrefetch {
         }
         val seen = HashSet<String>()
         for (url in urls.map(CdnRouter::route)) {
-            if (!seen.add(CdnHosts.hostOf(url))) continue
+            val host = CdnHosts.hostOf(url)
+            if (host.isEmpty() || !seen.add(host)) continue
             val req = Request.Builder().url(url)
                 .apply { BiliClient.mediaHeaders().forEach { (k, v) -> header(k, v) } }
                 .header("Range", "bytes=0-0")
                 .build()
-            runCatching { BiliClient.http.newCall(req).execute().use { it.body.bytes() } }
+            runCatching {
+                BiliClient.http.newCall(req).execute().use { resp ->
+                    if (resp.code == 206 && resp.body.contentLength() in 0L..4096L) {
+                        resp.body.bytes()
+                    } else {
+                        resp.body.byteStream().read()
+                    }
+                }
+            }
         }
     }
 }
