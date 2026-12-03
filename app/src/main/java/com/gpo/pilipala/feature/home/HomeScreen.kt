@@ -1,6 +1,11 @@
 package com.gpo.pilipala.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -45,7 +50,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gpo.pilipala.core.account.Account
 import com.gpo.pilipala.core.account.UserInfo
@@ -54,6 +69,9 @@ import com.gpo.pilipala.feature.feeds.FeedManageSheet
 import com.gpo.pilipala.feature.feeds.FeedStore
 import com.gpo.pilipala.feature.feeds.MaxFeeds
 import com.gpo.pilipala.feature.search.PiliSearchBar
+import com.gpo.pilipala.feature.sources.AvatarMenuCapsule
+import com.gpo.pilipala.feature.sources.AvatarMenuHeight
+import com.gpo.pilipala.feature.sources.avatarMenuOpenWidth
 import com.gpo.pilipala.feature.search.PiliSearchState
 import com.gpo.pilipala.feature.search.SearchRequest
 import com.gpo.pilipala.feature.search.openSearch
@@ -141,6 +159,13 @@ fun HomeScreen() {
         FeedStore.consumeFocus(id)
     }
 
+    // The phone header's avatar menu (the pill that squeezes the search bar to a round button).
+    var avatarMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var headerBounds by remember { mutableStateOf(Rect.Zero) }
+    var columnOrigin by remember { mutableStateOf(Offset.Zero) }
+    // Registered as it opens, so it outranks the shell's back; the open search page keeps its own.
+    if (avatarMenuOpen && !search.isOpen) BackHandler { avatarMenuOpen = false }
+
     // Long press on the bar's 首页: the search opens, keyboard up.
     val searchRequests = LocalHomeSearchRequest.current
     LaunchedEffect(searchRequests) {
@@ -159,7 +184,17 @@ fun HomeScreen() {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
             .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-            .nestedScroll(behavior.nestedScrollConnection),
+            .nestedScroll(behavior.nestedScrollConnection)
+            .onGloballyPositioned { columnOrigin = it.positionInWindow() }
+            // The avatar menu folds on any press outside the header. Watched, never consumed:
+            // the press still lands (a tapped card opens, a drag scrolls).
+            .pointerInput(avatarMenuOpen) {
+                if (!avatarMenuOpen) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (!headerBounds.contains(down.position + columnOrigin)) avatarMenuOpen = false
+                }
+            },
     ) {
         // The side rail holds the avatar, the search and the messages: only the chips stay up here.
         val rail = com.gpo.pilipala.ui.components.useSideRail()
@@ -170,6 +205,9 @@ fun HomeScreen() {
                 search = search,
                 onSearch = { nav.openSearch(it) },
                 onMessages = { nav.push(if (user != null) Route.Messages else Route.Login) },
+                menuOpen = avatarMenuOpen,
+                onMenuOpenChange = { avatarMenuOpen = it },
+                modifier = Modifier.onGloballyPositioned { headerBounds = it.boundsInWindow() },
             )
         }
         val segments: @Composable () -> Unit = { SegmentTabs(
@@ -234,45 +272,72 @@ private fun HomeHeader(
     search: PiliSearchState,
     onSearch: (SearchRequest) -> Unit,
     onMessages: (() -> Unit)?,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
-        Modifier
+    val nav = LocalNavigator.current
+    val haptics = LocalHapticFeedback.current
+    // The one global spatial spring, both ways: the avatar menu grows and squeezes the search bar
+    // down to a 56dp round search button, which still opens the search page out of itself.
+    val progress by animateFloatAsState(
+        targetValue = if (menuOpen) 1f else 0f,
+        animationSpec = YoinMotion.defaultSpatialSpec(),
+        label = "avatarMenu",
+    )
+    BoxWithConstraints(
+        modifier
             .fillMaxWidth()
             .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        HomeAvatarButton(user)
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f).splashReveal(), contentAlignment = Alignment.Center) {
-            // The native search: it opens full screen over the shell, the bottom bar included.
-            PiliSearchBar(
-                state = search,
-                hint = hint,
-                onSubmit = onSearch,
-                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
-                // Back on the home page the bar shows the suggested word again.
-                clearOnSubmit = true,
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        if (onMessages != null) {
-            IconButton(
-                onClick = onMessages,
-                shapes = IconButtonDefaults.shapes(),
-                modifier = Modifier.size(48.dp).splashReveal(),
+        val openWidth = avatarMenuOpenWidth(maxWidth.value).dp
+        val p = progress.coerceIn(0f, 1f)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AvatarMenuCapsule(
+                progress = progress,
+                width = lerp(AvatarMenuHeight, openWidth, p),
+                openWidth = openWidth,
+                onSettings = { nav.push(Route.Settings) },
+                onCollapse = { onMenuOpenChange(false) },
             ) {
-                Icon(YoinSymbols.Mail, contentDescription = "消息")
+                HeaderAvatar(user) {
+                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    if (menuOpen) nav.push(Route.MyHome) else onMenuOpenChange(true)
+                }
             }
-        } else {
-            // Holds the search bar centred where the messages button would be.
-            Spacer(Modifier.size(48.dp))
+            Spacer(Modifier.width(lerp(4.dp, 8.dp, p)))
+            Box(Modifier.weight(1f).splashReveal(), contentAlignment = Alignment.Center) {
+                // The native search: it opens full screen over the shell, the bottom bar included.
+                PiliSearchBar(
+                    state = search,
+                    hint = hint,
+                    onSubmit = onSearch,
+                    modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
+                    // Back on the home page the bar shows the suggested word again.
+                    clearOnSubmit = true,
+                    compact = { progress },
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            // A 56dp slot keeps the 48dp messages button centred where it always was (W − 36dp).
+            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                if (onMessages != null) {
+                    IconButton(
+                        onClick = onMessages,
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.size(48.dp).splashReveal(),
+                    ) {
+                        Icon(YoinSymbols.Mail, contentDescription = "消息")
+                    }
+                }
+            }
         }
     }
 }
 
 /**
- * The account at Home's top left (at the side rail's top on a large window): the ticked sources'
- * dots, or Bilibili's own avatar alone, which the launch animation lands in.
+ * The account at the side rail's top on a large window: Bilibili's own avatar, which opens the
+ * floating avatar menu. (Home's phone header hosts its avatar in [HomeHeader]'s menu pill.)
  */
 @Composable
 internal fun HomeAvatarButton(user: UserInfo? = Account.user.collectAsState().value) {
