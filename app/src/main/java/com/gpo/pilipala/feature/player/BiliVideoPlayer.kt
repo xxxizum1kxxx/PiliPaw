@@ -44,6 +44,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,6 +113,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -305,7 +308,7 @@ fun BiliVideoPlayer(
     // Leaving PiP, the system flies the hint's rect of the expanding window's first frame up
     // from the floating window: that frame must already be the page the hint was taken from,
     // so the forced fullscreen goes as the mode changes, not a frame later from an effect.
-    DisposableEffect(activity) {
+    DisposableEffect(activity, ctrl) {
         val listener = Consumer<PictureInPictureModeChangedInfo> { info ->
             if (!info.isInPictureInPictureMode && ctrl.pipForcedFullscreen) {
                 ctrl.pipForcedFullscreen = false
@@ -433,44 +436,76 @@ fun BiliVideoPlayer(
     // It is copied at the size the new window shows it (the video's own pixels, so the small PiP
     // view still hands the full window a sharp one, but no more): a bigger copy lands too late.
     var pipBridge by remember { mutableStateOf<ImageBitmap?>(null) }
-    // The video view's shutter is up: its surface has no frame yet.
-    var surfaceCovered by remember { mutableStateOf(false) }
+    // The video view's shutter is up: its surface has no frame yet (ref-counted across view swaps).
+    var shutterCount by remember { mutableIntStateOf(0) }
     val bridgeAlpha = remember { Animatable(0f) }
     val bridgeFade = YoinMotion.defaultEffectsSpec<Float>()
     val bridgeScope = rememberCoroutineScope()
+    val bridgeCopyJob = remember { arrayOfNulls<Job>(1) }
     val copyBridge = remember(ctrl, view) {
-        { windowWidthDp: Int ->
-            findVideoView(view.rootView, null, ctrl.player)?.let { video ->
-                val windowPx = windowWidthDp * view.resources.displayMetrics.density
-                val (w, h) = ctrl.player?.videoSize?.takeIf { it.width > 0 && it.height > 0 }?.let {
-                    val scale = minOf(1f, windowPx / it.width)
-                    (it.width * scale).roundToInt() to (it.height * scale).roundToInt()
-                } ?: (video.width to video.height)
-                // Undispatched: the copy is requested now, while the old view still has its surface.
-                bridgeScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    captureVideoFrame(video, w, h)?.asImageBitmap()?.let { pipBridge = it }
+        { windowWidthDp: Int, windowHeightDp: Int ->
+            if (!ctrl.audioOnly && ctrl.firstFrameRendered) {
+                findVideoView(view.rootView, null, ctrl.player)?.let { video ->
+                    val density = view.resources.displayMetrics.density
+                    val maxW = if (windowWidthDp > 0) windowWidthDp * density else Float.POSITIVE_INFINITY
+                    val maxH = if (windowHeightDp > 0) windowHeightDp * density else Float.POSITIVE_INFINITY
+                    val (w, h) = ctrl.player?.videoSize?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                        val scale = minOf(1f, maxW / it.width, maxH / it.height)
+                        (it.width * scale).roundToInt() to (it.height * scale).roundToInt()
+                    } ?: (video.width to video.height)
+                    bridgeCopyJob[0]?.cancel()
+                    // Undispatched: the copy is requested now, while the old view still has its surface.
+                    bridgeCopyJob[0] = bridgeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        captureVideoFrame(video, w, h)?.asImageBitmap()?.let { pipBridge = it }
+                    }
                 }
             }
         }
     }
     DisposableEffect(activity, copyBridge) {
-        val listener = Consumer<PictureInPictureModeChangedInfo> { copyBridge(it.newConfig.screenWidthDp) }
+        val listener = Consumer<PictureInPictureModeChangedInfo> {
+            copyBridge(it.newConfig.screenWidthDp, it.newConfig.screenHeightDp)
+        }
         activity?.addOnPictureInPictureModeChangedListener(listener)
         onDispose { activity?.removeOnPictureInPictureModeChangedListener(listener) }
     }
     // Into PiP the copy at the switch can land after the new view's blank start (the window is
     // busy flying), so one is taken as the flight starts too, for the switch's copy to replace.
     LaunchedEffect(copyBridge) {
-        snapshotFlow { PipSignals.entering && !latestInPip }.collect { if (it) copyBridge(view.resources.configuration.screenWidthDp) }
+        snapshotFlow { PipSignals.entering && !latestInPip }.collect {
+            if (it) {
+                val cfg = view.resources.configuration
+                copyBridge(cfg.screenWidthDp, cfg.screenHeightDp)
+            }
+        }
+    }
+    // Never carry a previous video's or pre-audio-only bridge frame onto a new stream or lyrics pane.
+    LaunchedEffect(target?.bvid, target?.cid, target?.epId, ctrl.audioOnly) {
+        bridgeCopyJob[0]?.cancel()
+        bridgeCopyJob[0] = null
+        if (pipBridge != null) {
+            bridgeAlpha.snapTo(0f)
+            pipBridge = null
+        }
     }
     LaunchedEffect(pipBridge) {
         pipBridge ?: return@LaunchedEffect
+        var coveredOnce = false
         // The switch can rebuild the view more than once (window size, then the layout): each
         // blank start shows the picture whole again, and the fade follows the last one.
         withTimeoutOrNull(PipBridgeMs) {
-            snapshotFlow { surfaceCovered }.collectLatest { covered ->
-                if (covered) bridgeAlpha.snapTo(1f) else bridgeAlpha.animateTo(0f, bridgeFade)
+            val watch = launch {
+                snapshotFlow { shutterCount > 0 }.collectLatest { covered ->
+                    if (covered) {
+                        coveredOnce = true
+                        bridgeAlpha.snapTo(1f)
+                    } else if (coveredOnce || bridgeAlpha.value > 0f) {
+                        bridgeAlpha.animateTo(0f, bridgeFade)
+                        this@launch.cancel()
+                    }
+                }
             }
+            watch.join()
         }
         bridgeAlpha.snapTo(0f)
         pipBridge = null
@@ -806,8 +841,8 @@ fun BiliVideoPlayer(
                                     contentScale = pictureFit.scale,
                                     shutter = {
                                         DisposableEffect(Unit) {
-                                            surfaceCovered = true
-                                            onDispose { surfaceCovered = false }
+                                            shutterCount++
+                                            onDispose { shutterCount = (shutterCount - 1).coerceAtLeast(0) }
                                         }
                                     },
                                 )
@@ -818,7 +853,7 @@ fun BiliVideoPlayer(
                                     contentDescription = null,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .graphicsLayer { alpha = if (surfaceCovered) 1f else bridgeAlpha.value },
+                                        .graphicsLayer { alpha = if (shutterCount > 0) 1f else bridgeAlpha.value },
                                     contentScale = pictureFit.scale,
                                 )
                             }
