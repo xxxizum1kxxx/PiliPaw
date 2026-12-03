@@ -72,6 +72,7 @@ import com.gpo.pilipala.ui.shell.ShellSections
 import com.gpo.pilipala.feature.home.AppAccessKey
 import com.gpo.pilipala.feature.home.AppAuth
 import com.gpo.pilipala.feature.home.RcmdExemptFollowed
+import com.gpo.pilipala.feature.home.RcmdKeepOnRefresh
 import com.gpo.pilipala.feature.home.RcmdMinDuration
 import com.gpo.pilipala.feature.home.RcmdMinLikeRatio
 import com.gpo.pilipala.feature.live.LiveDefaultQn
@@ -661,6 +662,7 @@ private fun ColumnScope.RecommendBody() {
     val minDuration by RcmdMinDuration.state.collectAsState()
     val minLikeRatio by RcmdMinLikeRatio.state.collectAsState()
     val exemptFollowed by RcmdExemptFollowed.state.collectAsState()
+    val keepOnRefresh by RcmdKeepOnRefresh.state.collectAsState()
     val accessKey by AppAccessKey.state.collectAsState()
     val user by Account.user.collectAsState()
     val toast = rememberToast()
@@ -695,6 +697,15 @@ private fun ColumnScope.RecommendBody() {
                     trailing = { ValueLabel(if (fetching) "获取中" else if (hasKey) "已获取" else "未获取") },
                 )
             }
+        }
+        item {
+            SettingsSwitchItem(
+                title = "刷新保留旧内容",
+                summary = "下拉刷新时保留上次推荐",
+                checked = keepOnRefresh,
+                onCheckedChange = { AppSettings.set(RcmdKeepOnRefresh, it) },
+                icon = YoinSymbols.History,
+            )
         }
     }
     SettingsGroup("过滤") {

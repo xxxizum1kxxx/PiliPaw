@@ -36,6 +36,9 @@ internal val RcmdMinLikeRatio = AppSettings.register("rcmd_min_like_ratio", 0)
 /** Followed UPs skip the filters above. */
 internal val RcmdExemptFollowed = AppSettings.register("rcmd_exempt_followed", true)
 
+/** Keep previous recommendation cards below newly fetched ones on pull-to-refresh. */
+internal val RcmdKeepOnRefresh = AppSettings.register("rcmd_keep_on_refresh", true)
+
 /** App-API access token (set by the login flow when it obtains one). Empty = none. */
 internal val AppAccessKey = AppSettings.register("access_key", "")
 

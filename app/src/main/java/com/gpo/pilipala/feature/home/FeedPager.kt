@@ -61,6 +61,62 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal data class PrependedMerge<T>(
+    val items: List<T>,
+    val anchorKey: Any?,
+    val prependedCount: Int,
+)
+
+/**
+ * Merges a freshly fetched batch [fresh] ahead of [existing], deduplicating by [key]
+ * and capping the total list at [maxItems]. Returns [PrependedMerge] whose `anchorKey`
+ * points to the first retained item from [existing] (whenever at least one new item and
+ * one old item remain), or null if [fresh] was empty (leaving [existing] untouched).
+ */
+internal fun <T> mergePrepended(
+    fresh: List<T>,
+    existing: List<T>,
+    key: (T) -> Any,
+    maxItems: Int = 200,
+): PrependedMerge<T> {
+    val freshDistinct = fresh.distinctBy(key)
+    if (freshDistinct.isEmpty()) {
+        return PrependedMerge(existing, anchorKey = null, prependedCount = 0)
+    }
+    val freshKeys = freshDistinct.mapTo(HashSet(freshDistinct.size)) { key(it) }
+    val keptExisting = existing.filter { key(it) !in freshKeys }
+    val merged = (freshDistinct + keptExisting).take(maxItems.coerceAtLeast(1))
+    val anchor = merged.getOrNull(freshDistinct.size)?.let(key)
+    return PrependedMerge(merged, anchorKey = anchor, prependedCount = freshDistinct.size)
+}
+
+/**
+ * Recomputes `lastSeenAnchorKey` after removing items matching [predicate] from [before]:
+ * if the anchored item was removed, advances to the next surviving item at/after it;
+ * if the resulting anchor sits at index 0 (nothing above it) or no items remain, clears it.
+ */
+internal fun <T> advanceAnchorAfterRemoval(
+    before: List<T>,
+    kept: List<T>,
+    anchorKey: Any?,
+    key: (T) -> Any,
+): Any? {
+    if (anchorKey == null || kept.isEmpty()) return null
+    val keptKeys = kept.mapTo(HashSet(kept.size)) { key(it) }
+    if (anchorKey in keptKeys) {
+        return if (key(kept.first()) == anchorKey) null else anchorKey
+    }
+    val oldIndex = before.indexOfFirst { key(it) == anchorKey }
+    if (oldIndex < 0) return null
+    for (i in (oldIndex + 1) until before.size) {
+        val candidate = key(before[i])
+        if (candidate in keptKeys) {
+            return if (key(kept.first()) == candidate) null else candidate
+        }
+    }
+    return null
+}
+
 /**
  * Infinite feed state for the home tabs. Unlike the shared Pager it separates
  * the first-page error (full-page ErrorState) from a load-more error (retry
@@ -74,6 +130,7 @@ import kotlinx.coroutines.withContext
 internal class FeedPager<T>(
     private val scope: CoroutineScope,
     private val key: (T) -> Any,
+    private val prependLoader: (suspend () -> Page<T>)? = null,
     private val loader: suspend (cursor: String?) -> Page<T>,
 ) {
     var items by mutableStateOf<List<T>>(emptyList())
@@ -91,6 +148,14 @@ internal class FeedPager<T>(
     var hasMore by mutableStateOf(true)
         private set
 
+    /** Key of the first retained old item after a prepend refresh ("上次看到这里"). */
+    var lastSeenAnchorKey by mutableStateOf<Any?>(null)
+        private set
+
+    /** Increments after each prepend that inserts new items at index 0. */
+    var prependSeq by mutableIntStateOf(0)
+        private set
+
     /** Bumps after every load-more so a still-visible footer asks again. */
     var version by mutableIntStateOf(0)
         private set
@@ -102,18 +167,38 @@ internal class FeedPager<T>(
     private var job: Job? = null
     private var emptyStreak = 0
 
-    fun refresh() {
+    fun refresh() = refresh(prepend = false)
+
+    fun refresh(
+        prepend: Boolean = false,
+        maxItems: Int = 200,
+        onRetainedKeys: ((Set<Any>) -> Unit)? = null,
+    ) {
         job?.cancel()
+        val prependBlock = if (prepend && items.isNotEmpty()) prependLoader else null
         job = scope.launch {
             if (items.isEmpty()) initialLoading = true else refreshing = true
             error = null
             moreError = null
             try {
-                val page = withContext(Dispatchers.Default) { loader(null) }
-                items = page.items.distinctBy(key)
-                hasMore = page.hasMore
-                cursor = page.nextCursor
-                emptyStreak = 0
+                if (prependBlock != null) {
+                    val page = withContext(Dispatchers.Default) { prependBlock() }
+                    val merged = mergePrepended(page.items, items, key, maxItems)
+                    if (merged.prependedCount > 0) {
+                        items = merged.items
+                        lastSeenAnchorKey = merged.anchorKey
+                        prependSeq++
+                    }
+                    onRetainedKeys?.invoke(items.mapTo(HashSet(items.size)) { key(it) })
+                } else {
+                    val page = withContext(Dispatchers.Default) { loader(null) }
+                    items = page.items.distinctBy(key)
+                    lastSeenAnchorKey = null
+                    hasMore = page.hasMore
+                    cursor = page.nextCursor
+                    emptyStreak = 0
+                    onRetainedKeys?.invoke(items.mapTo(HashSet(items.size)) { key(it) })
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -155,8 +240,12 @@ internal class FeedPager<T>(
 
     /** Drops matching items locally (long-press actions, blacklist updates). */
     fun removeWhere(predicate: (T) -> Boolean) {
-        val kept = items.filterNot(predicate)
-        if (kept.size != items.size) items = kept
+        val before = items
+        val kept = before.filterNot(predicate)
+        if (kept.size != before.size) {
+            lastSeenAnchorKey = advanceAnchorAfterRemoval(before, kept, lastSeenAnchorKey, key)
+            items = kept
+        }
     }
 }
 
@@ -212,11 +301,16 @@ internal fun <T> PagedGrid(
     onRefresh: () -> Unit = { pager.refresh() },
     reselect: Flow<Unit>? = null,
     headerBehavior: TopAppBarScrollBehavior? = null,
+    anchorKey: Any? = null,
+    anchorBanner: (@Composable LazyGridItemScope.() -> Unit)? = null,
     header: (LazyGridScope.() -> Unit)? = null,
     itemContent: @Composable LazyGridItemScope.(index: Int, item: T) -> Unit,
 ) {
     val toast = rememberToast()
     LaunchedEffect(pager) { pager.messages.collect { toast(it) } }
+    LaunchedEffect(pager.prependSeq) {
+        if (pager.prependSeq > 0) state.scrollToItem(0)
+    }
     if (reselect != null) ReselectEffect(reselect, state, headerBehavior, onRefresh)
     val phase = when {
         pager.items.isEmpty() && pager.initialLoading -> FeedPhase.Loading
@@ -257,8 +351,26 @@ internal fun <T> PagedGrid(
                                 Box(Modifier.fillMaxWidth().height(360.dp)) { EmptyState(emptyLabel) }
                             }
                         } else {
-                            itemsIndexed(pager.items, key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
-                                itemContent(i, it)
+                            val banner = anchorBanner
+                            val split = if (anchorKey != null && banner != null) {
+                                pager.items.indexOfFirst { key(it) == anchorKey }
+                            } else {
+                                -1
+                            }
+                            if (split > 0 && banner != null) {
+                                itemsIndexed(pager.items.subList(0, split), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
+                                    itemContent(i, it)
+                                }
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "last_seen_banner", contentType = "banner") {
+                                    banner()
+                                }
+                                itemsIndexed(pager.items.subList(split, pager.items.size), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
+                                    itemContent(split + i, it)
+                                }
+                            } else {
+                                itemsIndexed(pager.items, key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
+                                    itemContent(i, it)
+                                }
                             }
                             item(span = { GridItemSpan(maxLineSpan) }, key = "footer", contentType = "footer") {
                                 FeedFooter(pager)
