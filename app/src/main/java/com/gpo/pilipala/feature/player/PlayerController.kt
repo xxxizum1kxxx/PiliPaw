@@ -308,8 +308,6 @@ internal class PiliPlayerController(
                     tick()
                     heartbeat(-1)
                     val q = queue
-                    // A Mix playing through (feature/sources/MixPlayback): it takes over what comes next.
-                    if (q == null && target?.bvid?.let { completionHook?.invoke(this@PiliPlayerController, it) } == true) return
                     if (q != null) {
                         // The queue decides what comes next (also in the background, where the page cannot).
                         endJob?.cancel()
@@ -464,9 +462,7 @@ internal class PiliPlayerController(
                 val duration = pi.timelengthMs
                 val remembered = ResumeMemory.get(t.cid)
                 // Queue items play like tracks: from the top unless the page asks for a position.
-                // A Mix playing through is a list too (feature/sources/MixPlayback).
-                val queued = fresh || queue?.items?.any { it.bvid == t.bvid && t.bvid.isNotEmpty() } == true ||
-                    (t.bvid.isNotEmpty() && com.gpo.pilipala.feature.sources.MixPlayback.runs("bili:${t.bvid}"))
+                val queued = fresh || queue?.items?.any { it.bvid == t.bvid && t.bvid.isNotEmpty() } == true
                 val start = when {
                     keepPosition >= 0 -> keepPosition
                     t.startPositionMs > 0 -> t.startPositionMs
@@ -704,23 +700,17 @@ internal class PiliPlayerController(
         }
     }
 
-    /** A Mix playing through this video (feature/sources/MixPlayback): 下一个 is the Mix's next. */
-    private val inMix: Boolean
-        get() = queue == null && target?.bvid?.takeIf { it.isNotEmpty() }?.let { com.gpo.pilipala.feature.sources.MixPlayback.runs("bili:$it") } == true
-
     private fun updateNeighbours() {
         val q = queue
-        hasNext = q != null || inMix || pageHasNext
+        hasNext = q != null || pageHasNext
         hasPrevious = q != null || pageHasPrevious
         refreshSessionControls()
     }
 
-    /** 下一个: the queue's next item, a Mix's next video, else the page's next 分P / 合集 episode. */
+    /** 下一个: the queue's next item, else the page's next 分P / 合集 episode. */
     fun skipNext() {
         if (queue != null) {
             skipQueue(forward = true)
-        } else if (inMix) {
-            com.gpo.pilipala.feature.sources.MixPlayback.next()
         } else if (pageHasNext) {
             hooks?.next?.invoke()
         }
@@ -1029,11 +1019,6 @@ internal class PiliPlayerController(
         if (com.gpo.pilipala.feature.sources.BiliKeeper.offer(this)) return
         release()
         scope.cancel()
-    }
-
-    companion object {
-        /** Called with the bvid when a video plays to its end; true: handled (nothing else follows). */
-        var completionHook: ((PiliPlayerController, String) -> Boolean)? = null
     }
 
     /** A page's player (not a feed preview) with a video it was playing: worth keeping when its page goes. */

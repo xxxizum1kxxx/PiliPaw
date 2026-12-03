@@ -1,12 +1,9 @@
 package com.gpo.pilipala.feature.sources
 
 import com.gpo.pilipala.feature.player.PiliPlayerController
-import com.gpo.pilipala.yt.feature.player.Player
 
-/** A player the app can show: YouTube's one player, one Bilibili page's controller, or a live room. */
+/** A player the app can show: one Bilibili page's controller, or a live room. */
 internal sealed interface PlayerSlot {
-    data object YouTube : PlayerSlot
-
     /** Equal only for the same controller (it does not override equals). */
     data class Bili(val player: Any) : PlayerSlot
 
@@ -57,9 +54,6 @@ internal class PlayerHostMachine {
         remembered = if (form != null && docked == slot) slot to form else null
         docked?.let { if (it != slot) out += HostAction.Release(it) }
         docked = null
-        // YouTube's player is an overlay over any page: a Bilibili page opening replaces it. A
-        // Bilibili page under YouTube's player stays (it is still on the stack), paused.
-        if (front == PlayerSlot.YouTube && slot != PlayerSlot.YouTube) out += HostAction.Release(PlayerSlot.YouTube)
         front = slot
         return out
     }
@@ -127,7 +121,6 @@ internal object PlayerHost {
     fun openingFromDock(form: Any) = machine.openingFromDock(form)
 
     private fun PlayerSlot.label() = when (this) {
-        PlayerSlot.YouTube -> "YouTube"
         is PlayerSlot.Bili -> "B站@" + Integer.toHexString(System.identityHashCode(player))
         is PlayerSlot.Live -> "直播@" + Integer.toHexString(System.identityHashCode(room))
     }
@@ -144,7 +137,6 @@ internal object PlayerHost {
             HostAction.ResetDock -> KeepPlaying.resetDock()
             is HostAction.Restore -> (a.form as? DockForm)?.let(KeepPlaying::restore)
             is HostAction.Release -> when (val s = a.slot) {
-                PlayerSlot.YouTube -> if (Player.session != null) Player.close()
                 is PlayerSlot.Bili -> {
                     val c = s.player as PiliPlayerController
                     if (BiliKeeper.held === c) BiliKeeper.close() else machine.released(s)

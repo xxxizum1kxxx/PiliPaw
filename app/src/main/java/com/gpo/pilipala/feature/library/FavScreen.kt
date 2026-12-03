@@ -1,8 +1,5 @@
 package com.gpo.pilipala.feature.library
 
-import com.gpo.pilipala.feature.sources.mixSection
-import com.gpo.pilipala.feature.sources.youtubeSection
-
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -138,23 +135,6 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
     var sheetFolder by remember { mutableStateOf<FavFolder?>(null) }
     var editor by remember { mutableStateOf<FolderEditorState?>(null) }
     var confirmDelete by remember { mutableStateOf<FavFolder?>(null) }
-    val mixLists by com.gpo.pilipala.yt.feature.library.Library.playlists.collectAsState()
-    val sources by com.gpo.pilipala.core.source.Sources.enabled.collectAsState()
-    val showMix = vm.isOwner && (mixLists.isNotEmpty() || com.gpo.pilipala.core.source.VideoSource.YouTube in sources)
-    var namingMix by remember { mutableStateOf(false) }
-    val ytProfile by com.gpo.pilipala.yt.core.account.Accounts.youtube.collectAsState()
-    val ytSignedIn = ytProfile is com.gpo.pilipala.yt.core.account.Profile.SignedIn
-    val ytLists by com.gpo.pilipala.feature.sources.YtLibraryCache.lists.collectAsState()
-    LaunchedEffect(ytSignedIn) {
-        if (ytSignedIn) com.gpo.pilipala.feature.sources.YtLibraryCache.refresh() else com.gpo.pilipala.feature.sources.YtLibraryCache.clear()
-    }
-    // Both accounts here: chips narrow 收藏 to one of them (Mix lists stay, they hold both).
-    val scope by com.gpo.pilipala.feature.sources.FavScope.only.collectAsState()
-    val bothHere = vm.isOwner && ytSignedIn && com.gpo.pilipala.core.source.VideoSource.Bilibili in sources
-    // YouTube ticked alone: Bilibili's folders step out with the rest of Bilibili.
-    val biliOn = com.gpo.pilipala.core.source.VideoSource.Bilibili in sources
-    val showBili = (biliOn || !vm.isOwner) && (!bothHere || scope != com.gpo.pilipala.core.source.VideoSource.YouTube)
-    val showYt = vm.isOwner && ytSignedIn && (!bothHere || scope != com.gpo.pilipala.core.source.VideoSource.Bilibili)
     val gridState = rememberLazyGridState()
     LoadMoreEffect(gridState) { vm.created.loadMore() }
     val barInset = if (asTab) LocalBottomBarInset.current else 0.dp
@@ -167,7 +147,7 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
         title = if (vm.isOwner) "我的收藏" else "收藏",
         showBack = !asTab,
         floatingActionButton = {
-            if (vm.isOwner && biliOn && BiliClient.isLoggedIn) {
+            if (vm.isOwner && BiliClient.isLoggedIn) {
                 ExtendedFloatingActionButton(
                     modifier = Modifier.padding(bottom = barInset),
                     onClick = { editor = FolderEditorState(null) },
@@ -178,7 +158,7 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
             }
         },
     ) { padding ->
-        PagerBody(vm.created, padding, emptyLabel = "暂无收藏夹", emptyIcon = YoinSymbols.Folder, alwaysContent = !showBili) { listPadding ->
+        PagerBody(vm.created, padding, emptyLabel = "暂无收藏夹", emptyIcon = YoinSymbols.Folder) { listPadding ->
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(168.dp),
                 state = gridState,
@@ -192,18 +172,6 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (bothHere) {
-                    item(key = "scope", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }, contentType = "scope") {
-                        com.gpo.pilipala.feature.sources.LibrarySourceChips(com.gpo.pilipala.feature.sources.FavScope)
-                    }
-                }
-                if (showMix) {
-                    mixSection(mixLists, onOpen = { nav.push(Route.MixList(it.id, it.name)) }, onNew = { namingMix = true })
-                }
-                if (showYt) {
-                    youtubeSection(ytLists, onOpen = { pl -> nav.push(Route.YtPlaylist(pl.url, pl.title, pl.thumbnail)) })
-                }
-                if (showBili) {
                 sectionHeader("h_created", if (vm.isOwner) "我创建的" else "创建的收藏夹")
                 items(vm.created.items, key = { "c${it.id}" }) { folder ->
                     val route = Route.FavDetail(folder.id, folder.title, folder.cover)
@@ -233,33 +201,8 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
                         )
                     }
                 }
-                }
             }
         }
-    }
-
-    if (namingMix) {
-        var name by remember { mutableStateOf("") }
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { namingMix = false },
-            title = { Text("新建 Mix") },
-            text = {
-                androidx.compose.material3.OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    placeholder = { Text("名字") },
-                )
-            },
-            confirmButton = {
-                TextButton(enabled = name.isNotBlank(), onClick = {
-                    val list = com.gpo.pilipala.yt.feature.library.Library.createPlaylist(name)
-                    namingMix = false
-                    nav.push(Route.MixList(list.id, list.name))
-                }) { Text("新建") }
-            },
-            dismissButton = { TextButton(onClick = { namingMix = false }) { Text("取消") } },
-        )
     }
 
     sheetFolder?.let { folder ->

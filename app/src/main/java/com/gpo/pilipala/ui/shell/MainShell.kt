@@ -39,8 +39,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.asPaddingValues
 import kotlin.math.roundToInt
 import com.gpo.pilipala.core.settings.AppSettings
-import com.gpo.pilipala.core.source.Sources
-import com.gpo.pilipala.core.source.VideoSource
 import com.gpo.pilipala.feature.dynamics.DynamicsScreen
 import com.gpo.pilipala.feature.home.HomeScreen
 import com.gpo.pilipala.feature.library.FavScreen
@@ -83,7 +81,7 @@ object ShellRequests {
 
 /**
  * The shell's sections; [ShellRequests.select] and the saved selection use the ordinal, so new
- * ones go at the end. [fits] says which ticked sources a section belongs with.
+ * ones go at the end.
  */
 enum class ShellSection(val key: String, val tab: NavTab, val removable: Boolean) {
     Home("home", NavTab("首页", YoinSymbols.Home, YoinSymbols.HomeFilled), removable = false),
@@ -91,17 +89,6 @@ enum class ShellSection(val key: String, val tab: NavTab, val removable: Boolean
     Dynamics("dynamics", NavTab("动态", YoinSymbols.Dynamic, YoinSymbols.DynamicFilled), removable = true),
     Fav("fav", NavTab("收藏", YoinSymbols.Star, YoinSymbols.StarFilled), removable = true),
     Mine("mine", NavTab("我的", YoinSymbols.Person, YoinSymbols.PersonFilled), removable = true),
-
-    /** YouTube's subscriptions, in the bar while YouTube is ticked alone (else 动态 and 关注 cover follows). */
-    Subs("yt_subs", NavTab("订阅", YoinSymbols.Library, YoinSymbols.LibraryFilled), removable = true),
-    ;
-
-    /** 排行 and 动态 are Bilibili's own; 订阅 only stands in for them while YouTube is ticked alone. */
-    fun fits(enabled: Set<VideoSource>): Boolean = when (this) {
-        Rank, Dynamics -> VideoSource.Bilibili in enabled
-        Subs -> VideoSource.Bilibili !in enabled && VideoSource.YouTube in enabled
-        else -> true
-    }
 }
 
 /**
@@ -112,10 +99,9 @@ object ShellSections {
     /** Keys of the hidden sections, comma separated. */
     val hiddenKey: AppSettings.Key<String> = AppSettings.register("shell_hidden_sections", "")
 
-    /** [enabled]: the ticked sources, which drop the sections that do not [ShellSection.fits] them; null keeps all. */
-    fun visible(hidden: String, enabled: Set<VideoSource>? = null): List<ShellSection> {
+    fun visible(hidden: String): List<ShellSection> {
         val off = hidden.split(',').filter { it.isNotBlank() }.toSet()
-        return ShellSection.entries.filter { (!it.removable || it.key !in off) && (enabled == null || it.fits(enabled)) }
+        return ShellSection.entries.filter { !it.removable || it.key !in off }
     }
 
     fun isShown(hidden: String, section: ShellSection): Boolean = section in visible(hidden)
@@ -138,9 +124,7 @@ fun MainShell() {
     remember { com.gpo.pilipala.navigation.transition.BackLog.mark("shell composes"); 0 }
     androidx.compose.runtime.LaunchedEffect(Unit) { com.gpo.pilipala.navigation.transition.BackLog.mark("shell composed (first frame done)") }
     val hidden by ShellSections.hiddenKey.state.collectAsState()
-    // YouTube ticked alone: the same shell, minus what only Bilibili has (no swap to another shell).
-    val enabled by Sources.enabled.collectAsState()
-    val sections = remember(hidden, enabled) { ShellSections.visible(hidden, enabled) }
+    val sections = remember(hidden) { ShellSections.visible(hidden) }
     MineMovedToAvatar()
     FourTabsForMiniBar(sections)
     val tabs = remember(sections) { sections.map { it.tab } }
@@ -167,14 +151,13 @@ fun MainShell() {
     val activity = LocalActivity.current
     val toast = rememberToast()
     var armedAt by remember { mutableLongStateOf(0L) }
-    // Never while the YouTube player is up: its own back collapses it.
-    BackHandler(enabled = !com.gpo.pilipala.yt.feature.player.Player.expanded) {
+    BackHandler {
         val now = SystemClock.uptimeMillis()
         if (now - armedAt < ExitWindowMs) {
             activity?.finish()
         } else {
             armedAt = now
-            if (current != ShellSection.Mine && current != ShellSection.Subs) reselects.tryEmit(current.ordinal)
+            if (current != ShellSection.Mine) reselects.tryEmit(current.ordinal)
             toast("再按一次退出")
         }
     }
@@ -192,7 +175,6 @@ fun MainShell() {
         androidx.lifecycle.viewmodel.compose.viewModel(key = "home_header") { com.gpo.pilipala.feature.home.HomeHeaderViewModel() }
     val user by com.gpo.pilipala.core.account.Account.user.collectAsState()
     val nav = com.gpo.pilipala.navigation.LocalNavigator.current
-    val biliOn = VideoSource.Bilibili in enabled
     val onSelect: (Int) -> Unit = { i ->
         val tapped = sections[i]
         if (tapped == current) reselects.tryEmit(tapped.ordinal) else selectedOrdinal = tapped.ordinal
@@ -211,8 +193,8 @@ fun MainShell() {
             hasLongPress = hasLongPress,
             badge = badge,
             onLongPress = onLongPress,
-            searchHint = if (biliOn) headerVm.searchHint else "",
-            onMessages = if (biliOn) ({ nav.push(if (user != null) Route.Messages else Route.Login) }) else null,
+            searchHint = headerVm.searchHint,
+            onMessages = { nav.push(if (user != null) Route.Messages else Route.Login) },
         )
     }
 
@@ -261,10 +243,6 @@ fun MainShell() {
                                 ShellSection.Dynamics -> DynamicsScreen()
                                 ShellSection.Fav -> FavScreen(Route.Fav(), asTab = true)
                                 ShellSection.Mine -> MineScreen()
-                                // YouTube's screens read their own inset.
-                                ShellSection.Subs -> CompositionLocalProvider(
-                                    com.gpo.pilipala.yt.ui.components.LocalBottomBarInset provides barInset,
-                                ) { com.gpo.pilipala.yt.feature.subscriptions.SubscriptionsScreen() }
                             }
                         }
                     }

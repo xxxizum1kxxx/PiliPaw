@@ -1,13 +1,12 @@
 package com.gpo.pilipala.feature.sources
 
-import com.gpo.pilipala.core.source.VideoSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrailListTest {
-    private fun e(k: String, pos: Long = 0) = TrailEntry(k, VideoSource.Bilibili, "t$k", "", pos, 1000, k)
+    private fun e(k: String, pos: Long = 0) = TrailEntry(k, "t$k", "", pos, 1000, k)
 
     @Test fun newestFirst() {
         val t = TrailList()

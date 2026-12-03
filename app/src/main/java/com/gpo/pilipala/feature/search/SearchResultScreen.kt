@@ -127,16 +127,6 @@ internal class SearchCountsViewModel(keyword: String) : ViewModel() {
  * One result tab: paging + filters. Loads on first [start], not on creation.
  * [initialOrder] is the video tab's starting order (the search's sort).
  */
-/** [SearchTabViewModel] has not seen a source scope yet. */
-internal val ScopeUnset = Any()
-
-/**
- * Whether results loaded for scope [was] reload now the chips say [now]: only a real change, and
- * only once there is something to replace. The page composing again (back from a video) is not one.
- */
-internal fun scopeReloads(was: Any?, now: Any?, hasResults: Boolean): Boolean =
-    was !== ScopeUnset && was != now && hasResults
-
 internal class SearchTabViewModel(
     val keyword: String,
     val tab: SearchTab,
@@ -152,19 +142,6 @@ internal class SearchTabViewModel(
         private set
     var error by mutableStateOf<String?>(null)
         private set
-
-    /**
-     * The source scope (both ticked: 视频 searches both or one) the results were loaded for. The
-     * page composes again when it comes back from a video; only a real change of scope reloads.
-     */
-    private var scopeLoaded: Any? = ScopeUnset
-
-    /** The scope chips say [scope]: reload only if it differs from what these results were loaded with. */
-    fun onScope(scope: Any?) {
-        val was = scopeLoaded
-        scopeLoaded = scope
-        if (scopeReloads(was, scope, hasResults = items.isNotEmpty() || error != null)) refresh()
-    }
     var moreError by mutableStateOf<String?>(null)
         private set
     var hasMore by mutableStateOf(true)
@@ -194,9 +171,6 @@ internal class SearchTabViewModel(
     val mutual = mutableStateMapOf<Long, Boolean>()
 
     private var page = 0
-    /** Both sources ticked, 视频 tab: YouTube's results interleaved (SearchScope narrows to one). */
-    private var ytCursor: String? = null
-    private var ytDone = false
     private var job: Job? = null
     private var generation = 0
     private var started = false
@@ -259,48 +233,6 @@ internal class SearchTabViewModel(
 
     /** Parsing and mapping a result page (tag stripping, highlights) runs off the main thread. */
     private suspend fun load(p: Int): SearchPage {
-        if (tab == SearchTab.YtChannel) return loadYtChannels(p)
-        // 视频 takes YouTube's results whenever YouTube is searched (with Bilibili's, or alone).
-        if (tab != SearchTab.Video || !com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.YouTube)) return loadBili(p)
-        if (p == 1) {
-            ytCursor = null
-            ytDone = false
-        }
-        val wantBili = com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.Bilibili)
-        val wantYt = com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.YouTube)
-        val bili = if (wantBili) loadBili(p) else SearchPage(emptyList(), p, if (ytDone) p else p + 1)
-        if (!wantYt || ytDone) return bili
-        val yt = runCatching { com.gpo.pilipala.yt.core.extractor.Yt.search(keyword, ytCursor) }.getOrNull()
-        ytCursor = yt?.nextCursor
-        ytDone = yt == null || yt.nextCursor == null
-        val ytHits = yt?.items.orEmpty().filterIsInstance<com.gpo.pilipala.yt.core.extractor.ListItem.Video>()
-            .map { VideoHit(with(com.gpo.pilipala.feature.sources.Cards) { it.video.card() }) }
-        // Alternate: two of one side's, then two of the other's.
-        val mixed = ArrayList<SearchHit>()
-        val a = bili.items.iterator()
-        val b = ytHits.iterator()
-        while (a.hasNext() || b.hasNext()) {
-            repeat(2) { if (a.hasNext()) mixed += a.next() }
-            repeat(2) { if (b.hasNext()) mixed += b.next() }
-        }
-        return SearchPage(mixed, p, if (ytDone) bili.numPages else maxOf(bili.numPages, p + 1))
-    }
-
-    /** YouTube's 频道 results, a page at a time on the extractor's cursor. */
-    private suspend fun loadYtChannels(p: Int): SearchPage {
-        if (p == 1) {
-            ytCursor = null
-            ytDone = false
-        }
-        val filter = com.gpo.pilipala.yt.core.extractor.Yt.SearchFilter(type = com.gpo.pilipala.yt.core.extractor.Yt.SearchFilter.Type.Channels)
-        val yt = com.gpo.pilipala.yt.core.extractor.Yt.search(keyword, ytCursor, filter)
-        ytCursor = yt.nextCursor
-        ytDone = yt.nextCursor == null
-        val hits = yt.items.filterIsInstance<com.gpo.pilipala.yt.core.extractor.ListItem.Channel>().map { YtChannelHit(it.channel) }
-        return SearchPage(hits, p, if (ytDone) p else p + 1)
-    }
-
-    private suspend fun loadBili(p: Int): SearchPage {
         val order = order.ifEmpty { null }
         val duration = duration
         val tids = tids
@@ -379,21 +311,8 @@ internal class SearchTabViewModel(
 fun SearchResultScreen(route: Route.SearchResult) {
     val nav = LocalNavigator.current
     val keyword = route.keyword
-    // Bilibili's tabs while it is searched, 视频 alone otherwise; 频道 while YouTube is.
-    val scopeOnly by com.gpo.pilipala.feature.sources.SearchScope.only.collectAsState()
-    val tabs = remember(scopeOnly) {
-        val bili = com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.Bilibili)
-        val yt = com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.YouTube)
-        SearchTab.entries.filter { t ->
-            when {
-                t == SearchTab.YtChannel -> yt
-                t == SearchTab.Video -> true
-                else -> bili
-            }
-        }
-    }
+    val tabs = SearchTab.entries
     val countsVm = viewModel { SearchCountsViewModel(keyword) }
-    val biliSearched = remember(scopeOnly) { com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.Bilibili) }
     val vms = tabs.map { t ->
         viewModel(key = "search_tab_${t.type}") {
             // The video tab starts on the sort the search was submitted with.
@@ -467,28 +386,12 @@ fun SearchResultScreen(route: Route.SearchResult) {
                 onAddToFeed = { feedSheet = true },
             )
         }
-        // Both sources ticked: search both (视频 interleaved) or one. The pill sits right before the
-        // tabs, since the source decides which tabs there are (频道 comes with YouTube).
-        val mixing = com.gpo.pilipala.feature.sources.SearchScope.mixing
-        if (mixing) {
-            val scopeNow by com.gpo.pilipala.feature.sources.SearchScope.only.collectAsState()
-            LaunchedEffect(scopeNow) { videoVm.onScope(scopeNow) }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (mixing) {
-                com.gpo.pilipala.feature.sources.InlineSourceChips(
-                    filter = com.gpo.pilipala.feature.sources.SearchScope,
-                    tuck = 0.dp,
-                    container = scheme.surfaceContainerHigh,
-                    modifier = Modifier.padding(start = 16.dp),
-                )
-            }
-            PrimaryScrollableTabRow(
-                selectedTabIndex = pagerState.currentPage,
-                modifier = Modifier.weight(1f),
-                containerColor = scheme.surface,
-                contentColor = scheme.onSurface,
-                edgePadding = if (mixing) 8.dp else 16.dp,
+        PrimaryScrollableTabRow(
+            selectedTabIndex = pagerState.currentPage,
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = scheme.surface,
+            contentColor = scheme.onSurface,
+                edgePadding = 16.dp,
                 divider = {},
                 indicator = {
                     TabRowDefaults.PrimaryIndicator(
@@ -510,12 +413,10 @@ fun SearchResultScreen(route: Route.SearchResult) {
                         },
                         selectedContentColor = scheme.primary,
                         unselectedContentColor = scheme.onSurfaceVariant,
-                        // The counts are Bilibili's: shown only while Bilibili is searched.
-                        text = { TabLabel(t.label, if (biliSearched) countsVm.counts[t.type] else null) },
+                        text = { TabLabel(t.label, countsVm.counts[t.type]) },
                     )
                 }
             }
-        }
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
@@ -602,8 +503,7 @@ private fun SearchTabPage(vm: SearchTabViewModel) {
     }
     Column(Modifier.fillMaxSize()) {
         when (vm.tab) {
-            // Bilibili's sorts and filters; YouTube alone has none of them.
-            SearchTab.Video -> if (com.gpo.pilipala.feature.sources.SearchScope.wants(com.gpo.pilipala.core.source.VideoSource.Bilibili)) VideoFilterBar(vm)
+            SearchTab.Video -> VideoFilterBar(vm)
             SearchTab.Article -> ConnectedChoiceRow(
                 choices = ArticleOrders,
                 selected = vm.order,
@@ -667,19 +567,19 @@ private fun ResultGrid(vm: SearchTabViewModel) {
         SearchTab.Video -> if (compactVideo) GridCells.Fixed(1) else GridCells.Fixed(cols)
         SearchTab.Live -> GridCells.Fixed(cols)
         SearchTab.Bangumi, SearchTab.Film -> GridCells.Adaptive(360.dp)
-        SearchTab.User, SearchTab.Article, SearchTab.YtChannel -> GridCells.Adaptive(380.dp)
+        SearchTab.User, SearchTab.Article -> GridCells.Adaptive(380.dp)
     }
     val hPad = when (vm.tab) {
         SearchTab.Video -> if (compactVideo) 0.dp else 16.dp
-        SearchTab.User, SearchTab.Article, SearchTab.YtChannel -> 4.dp
+        SearchTab.User, SearchTab.Article -> 4.dp
         else -> 16.dp
     }
     val vSpace = when {
         compactVideo -> 0.dp
-        vm.tab == SearchTab.User || vm.tab == SearchTab.Article || vm.tab == SearchTab.YtChannel -> 2.dp
+        vm.tab == SearchTab.User || vm.tab == SearchTab.Article -> 2.dp
         else -> 12.dp
     }
-    val hSpace = if (vm.tab == SearchTab.User || vm.tab == SearchTab.Article || vm.tab == SearchTab.YtChannel) 4.dp else 12.dp
+    val hSpace = if (vm.tab == SearchTab.User || vm.tab == SearchTab.Article) 4.dp else 12.dp
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LazyVerticalGrid(
@@ -715,7 +615,6 @@ private fun ResultGrid(vm: SearchTabViewModel) {
                     onAddToFeed = { feedUser = hit },
                 )
                 is ArticleHit -> ArticleRow(hit, m)
-                is YtChannelHit -> YtChannelRow(hit.channel, m)
             }
         }
         item(key = "footer", span = { GridItemSpan(maxLineSpan) }, contentType = "footer") {

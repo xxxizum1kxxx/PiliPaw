@@ -147,10 +147,6 @@ internal fun VideoCardMenu(
     isVideo: Boolean = item.isPlainVideo,
     declineReasons: List<DeclineReason> = emptyList(),
 ) {
-    item.youtubeUrl?.let { yt ->
-        YoutubeCardMenu(item, yt, onDismiss, onRemove, extras, watchLater)
-        return
-    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val finisher = rememberSheetFinisher(sheetState, onDismiss)
     val scope = rememberCoroutineScope()
@@ -173,15 +169,13 @@ internal fun VideoCardMenu(
         return
     }
 
-    // 收藏 likewise, once this sheet is down: the account's 收藏夹 and the Mix lists in one sheet.
+    // 收藏 likewise, once this sheet is down: the account's 收藏夹.
     if (mixOpen) {
         val scope2 = rememberCoroutineScope()
         val actions = remember { com.gpo.pilipala.feature.video.ArchiveActions(scope2).also { it.bind(item.aid, item.bvid, 0, 0, 0, 0) } }
         com.gpo.pilipala.feature.video.FavSheet(
             actions,
             onDismiss = onDismiss,
-            mixItem = com.gpo.pilipala.feature.sources.MixItems.bili(item.bvid, item.title, item.cover, item.ownerName, item.ownerMid, item.duration),
-            accountFolders = loggedIn,
         )
         return
     }
@@ -231,7 +225,9 @@ internal fun VideoCardMenu(
                     },
                 )
             }
-            add(MenuRow(YoinSymbols.Star, "收藏") { hide { mixOpen = true } })
+            if (loggedIn) {
+                add(MenuRow(YoinSymbols.Star, "收藏") { hide { mixOpen = true } })
+            }
         },
         decline = buildList {
             if (onRemove != null) {
@@ -327,121 +323,6 @@ internal fun VideoCardMenu(
                     )
                 }
             }
-        }
-    }
-}
-
-/**
- * The menu for a YouTube card, in the same groups: 稍后再看, 收藏 (the account's playlists and
- * the Mix lists), 仅听声音 › 分享, 复制链接 › the channel, 不看此频道 › 不感兴趣.
- */
-@Composable
-private fun YoutubeCardMenu(
-    item: VideoItem,
-    url: String,
-    onDismiss: () -> Unit,
-    onRemove: (() -> Unit)?,
-    extras: List<VideoMenuAction>,
-    watchLater: Boolean,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val finisher = rememberSheetFinisher(sheetState, onDismiss)
-    val scope = rememberCoroutineScope()
-    val toast = rememberToast()
-    val haptics = LocalHapticFeedback.current
-    val ytNav = com.gpo.pilipala.yt.navigation.LocalNavigator.current
-    val context = LocalContext.current
-    var saveOpen by remember { mutableStateOf(false) }
-    val channelUrl = item.youtubeChannelUrl
-    val video = remember(item, url) {
-        com.gpo.pilipala.yt.core.extractor.VideoItem(
-            url = url, title = item.title, thumbnail = item.cover, channelName = item.ownerName, channelUrl = channelUrl.orEmpty(),
-            channelAvatar = item.ownerFace, durationSec = item.duration, views = item.views, uploaded = "",
-            uploadedAt = item.pubdate * 1000, isLive = false, isShort = false, channelVerified = false,
-        )
-    }
-    // 收藏 hands over to the list sheet once this one is down.
-    if (saveOpen) {
-        com.gpo.pilipala.feature.sources.SaveToListSheet(com.gpo.pilipala.yt.feature.library.Library.itemOf(video), onDismiss = onDismiss)
-        return
-    }
-    fun hide(then: () -> Unit) {
-        scope.launch { sheetState.hide() }.invokeOnCompletion { then() }
-    }
-    fun close(then: () -> Unit = {}) = finisher.close(then)
-    // As the sheet opened: the tile keeps its label (and its tick) after the toggle lands.
-    val inLater = remember(url) { com.gpo.pilipala.yt.feature.library.Library.inWatchLater(url) }
-    val model = menuModel(
-        lead = extras.filterNot { it.destructive }.map { a -> MenuRow(a.icon, a.label) { close(a.onClick) } },
-        keep = buildList {
-            if (watchLater) {
-                add(
-                    MenuRow(YoinSymbols.WatchLater, if (inLater) "移出稍后再看" else "稍后再看") {
-                        val added = com.gpo.pilipala.yt.feature.library.Library.toggleWatchLater(video)
-                        finisher.finish(if (inLater) "移出稍后再看" else "稍后再看", if (added) "已添加" else "已移出")
-                    },
-                )
-            }
-            add(MenuRow(YoinSymbols.Star, "收藏") { hide { saveOpen = true } })
-        },
-        decline = buildList {
-            if (onRemove != null) {
-                add(
-                    MenuRow(YoinSymbols.ThumbDown, "不感兴趣") {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        close(onRemove)
-                    },
-                )
-            }
-            extras.filter { it.destructive }.forEach { a -> add(MenuRow(a.icon, a.label, destructive = true) { close(a.onClick) }) }
-        },
-        listen = MenuRow(YoinSymbols.Headphones, "仅听声音") {
-            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            close {
-                com.gpo.pilipala.yt.feature.player.Player.play(url, video)
-                com.gpo.pilipala.yt.feature.player.Player.changeAudioOnly(true)
-            }
-        },
-        small = listOf(
-            MenuRow(YoinSymbols.Share, "分享") { close { shareText(context, item.title, url) } },
-            MenuRow(YoinSymbols.Link, "复制链接") {
-                context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(item.title, url))
-                finisher.finish("复制链接", "已复制")
-            },
-        ),
-        owner = channelUrl?.let { ch ->
-            OwnerGroup(
-                face = item.ownerFace,
-                name = item.ownerName,
-                caption = "频道",
-                onOpen = { close { ytNav.push(com.gpo.pilipala.yt.navigation.Route.Channel(ch, item.ownerName, item.ownerFace)) } },
-                rows = listOf(
-                    MenuRow(YoinSymbols.VisibilityOff, "不看此频道", destructive = true) {
-                        com.gpo.pilipala.yt.feature.mute.Mutes.muteChannel(ch, item.ownerName, item.ownerFace)
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        toast("已屏蔽")
-                        close { onRemove?.invoke() }
-                    },
-                ),
-            )
-        },
-    )
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        contentWindowInsets = SheetInsets,
-        properties = rememberSheetProperties(),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = sheetBottomPadding(24.dp)),
-        ) {
-            MenuHeader(item, showOwner = model.owner == null, modifier = Modifier.sheetStagger(0))
-            Spacer(Modifier.height(20.dp))
-            MenuBody(model, finisher, enabled = !finisher.finishing)
         }
     }
 }

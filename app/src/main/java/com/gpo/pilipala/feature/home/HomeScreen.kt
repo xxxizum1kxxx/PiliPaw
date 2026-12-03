@@ -1,8 +1,6 @@
 package com.gpo.pilipala.feature.home
 
-import com.gpo.pilipala.ui.theme.YoinMotionRole
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -46,9 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -81,8 +76,6 @@ import kotlinx.coroutines.launch
 @Immutable
 private data class HomeTab(val key: String, val label: String, val feedId: String? = null)
 
-private val MixedTab = HomeTab("follow", "关注")
-
 private val BuiltinTabs = listOf(
     HomeTab("live", "直播"),
     HomeTab("rcmd", "推荐"),
@@ -97,20 +90,9 @@ fun HomeScreen() {
     val headerVm: HomeHeaderViewModel = viewModel(key = "home_header") { HomeHeaderViewModel() }
     val user by Account.user.collectAsState()
     val feeds by FeedStore.feeds.collectAsState()
-    // Both sources ticked: 关注 comes first, Bilibili's and YouTube's new uploads in one feed.
-    val enabled by com.gpo.pilipala.core.source.Sources.enabled.collectAsState()
-    val mixed = enabled.size > 1
-    val biliOn = com.gpo.pilipala.core.source.VideoSource.Bilibili in enabled
     // Built-ins, then the user's feeds in their order.
-    val tabs = remember(feeds, mixed, biliOn) {
-        val builtins = when {
-            // YouTube alone: its subscriptions (关注) and its picks (推荐); 直播, 热门 and 番剧 are Bilibili's.
-            !biliOn -> listOf(MixedTab) + BuiltinTabs.filter { it.key == "rcmd" }
-            // Both sources: 关注 (both sides' follows) joins right after 推荐 (both sides' picks).
-            mixed -> BuiltinTabs.flatMap { if (it.key == "rcmd") listOf(it, MixedTab) else listOf(it) }
-            else -> BuiltinTabs
-        }
-        builtins + feeds.map { HomeTab(it.tabKey, it.name, it.id) }
+    val tabs = remember(feeds) {
+        BuiltinTabs + feeds.map { HomeTab(it.tabKey, it.name, it.id) }
     }
     val labels = remember(tabs) { tabs.map { it.label } }
     val latestTabs by rememberUpdatedState(tabs)
@@ -127,7 +109,6 @@ fun HomeScreen() {
     val search = rememberPiliSearchState()
 
     // One scroll state per tab, hoisted so it survives the pager disposing pages.
-    val mixedState = rememberLazyGridState()
     val liveState = rememberLazyGridState()
     val rcmdState = rememberLazyGridState()
     val hotState = rememberLazyGridState()
@@ -185,22 +166,15 @@ fun HomeScreen() {
         if (!rail) CollapsingHeader(behavior) {
             HomeHeader(
                 user = user,
-                // Bilibili's suggested word, and its messages, only while Bilibili is ticked.
-                hint = if (biliOn) headerVm.searchHint else "",
+                hint = headerVm.searchHint,
                 search = search,
                 onAvatar = {
                     val u = user
                     if (u != null) nav.push(Route.Member(u.mid, u.face, u.name)) else nav.push(Route.Login)
                 },
                 onSearch = { nav.openSearch(it) },
-                onMessages = if (biliOn) ({ nav.push(if (user != null) Route.Messages else Route.Login) }) else null,
+                onMessages = { nav.push(if (user != null) Route.Messages else Route.Login) },
             )
-        }
-        // Both sources: 推荐 and 关注 hold both; the account chips right after the selected one narrow them.
-        val currentKey = tabs.getOrNull(pagerState.targetPage)?.key
-        val splittable = setOf("rcmd", MixedTab.key)
-        LaunchedEffect(currentKey, mixed) {
-            if (!mixed || currentKey !in splittable) com.gpo.pilipala.feature.sources.MixFilter.set(null)
         }
         val segments: @Composable () -> Unit = { SegmentTabs(
             labels = labels,
@@ -230,39 +204,6 @@ fun HomeScreen() {
             } else {
                 null
             },
-            // Both sources: right after 推荐 / 关注 (when selected), the accounts as avatars, inline in the row.
-            afterChip = { i ->
-                val key = tabs.getOrNull(i)?.key
-                val tailIn = YoinMotion.defaultEffectsSpec<Float>()
-                val tailOut = YoinMotion.fastEffectsSpec<Float>()
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = mixed && i == pagerState.targetPage && key in splittable,
-                    // Behind the chip it tucks under, and unclipped so the tuck shows while it grows.
-                    modifier = Modifier.zIndex(-1f),
-                    // One standard spring both ways: going between 推荐 and 关注 one tail folds exactly as
-                    // the other unfolds, so the row's width holds and the chips to the right stay put
-                    // (a bouncy grow against a quicker fold made them wobble).
-                    enter = androidx.compose.animation.expandHorizontally(YoinMotion.defaultSpatialSpec(YoinMotionRole.Standard), expandFrom = Alignment.Start, clip = false),
-                    exit = androidx.compose.animation.shrinkHorizontally(YoinMotion.defaultSpatialSpec(YoinMotionRole.Standard), shrinkTowards = Alignment.Start, clip = false),
-                ) {
-                    // Not fadeIn / fadeOut: their layer goes offscreen below full alpha, and that buffer
-                    // stops at the layout's bounds, cutting the tuck off until the fade ends.
-                    val tailAlpha by transition.animateFloat(
-                        transitionSpec = { if (targetState == androidx.compose.animation.EnterExitState.Visible) tailIn else tailOut },
-                        label = "tailAlpha",
-                    ) { if (it == androidx.compose.animation.EnterExitState.Visible) 1f else 0f }
-                    Box(
-                        Modifier
-                            .graphicsLayer {
-                                alpha = tailAlpha
-                                compositingStrategy = CompositingStrategy.ModulateAlpha
-                            }
-                            .padding(start = 8.dp),
-                    ) {
-                        com.gpo.pilipala.feature.sources.InlineSourceChips()
-                    }
-                }
-            },
         ) }
         if (rail) {
             CollapsingHeader(behavior) { Box(Modifier.padding(top = 8.dp)) { segments() } }
@@ -278,7 +219,6 @@ fun HomeScreen() {
             val reselect = remember(tab.key) { pageReselects.filter { it == tab.key }.map { } }
             val feedId = tab.feedId
             when {
-                tab.key == MixedTab.key -> com.gpo.pilipala.feature.sources.MixedFollowTab(mixedState, reselect, behavior)
                 feedId != null -> CustomFeedTab(feedId, feedStates.getOrPut(tab.key) { LazyGridState() }, reselect, behavior)
                 tab.key == "live" -> LiveTab(liveState, reselect, behavior)
                 tab.key == "rcmd" -> RcmdTab(rcmdState, reselect, behavior)
@@ -342,7 +282,6 @@ private fun HomeHeader(
 @Composable
 internal fun HomeAvatarButton(user: UserInfo? = Account.user.collectAsState().value) {
     com.gpo.pilipala.feature.sources.SourceDots(
-        singleFor = com.gpo.pilipala.core.source.VideoSource.Bilibili,
         single = { open -> HeaderAvatar(user, open) },
     )
 }

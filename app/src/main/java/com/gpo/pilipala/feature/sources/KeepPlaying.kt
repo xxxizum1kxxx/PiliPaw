@@ -89,7 +89,7 @@ import androidx.compose.ui.util.lerp
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.toPath
 import com.gpo.pilipala.core.settings.AppSettings
-import com.gpo.pilipala.core.source.VideoSource
+import com.gpo.pilipala.core.util.Images
 import com.gpo.pilipala.feature.live.LiveRoomViewModel
 import com.gpo.pilipala.feature.player.PiliPlayerController
 import com.gpo.pilipala.navigation.Route
@@ -98,8 +98,8 @@ import com.gpo.pilipala.ui.components.NetImage
 import com.gpo.pilipala.ui.components.WidthClass
 import com.gpo.pilipala.ui.components.widthClass
 import com.gpo.pilipala.ui.theme.YoinMotion
-import com.gpo.pilipala.yt.feature.player.Player
 import com.gpo.yoin.symbols.YoinSymbols
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineStart
@@ -117,9 +117,18 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 import kotlin.math.sin
 
+/** Bilibili pages asked for from outside a page (the mini bar). */
+object BiliLinks {
+    val pending = Channel<Route>(Channel.UNLIMITED)
+
+    fun open(route: Route) {
+        pending.trySend(route)
+    }
+}
+
 /**
- * 继续播放 (the "like YouTube" choice): leaving a video keeps it playing in a mini bar instead of
- * stopping it. Asked once, the first time a playing video is left; changeable in 设置 › 播放.
+ * 继续播放: leaving a video keeps it playing in a mini bar instead of stopping it.
+ * Asked once, the first time a playing video is left; changeable in 设置 › 播放.
  */
 object KeepPlaying {
     /** 0: not asked yet, 1: stop when the video is left (PiliPaw as it was), 2: keep playing. */
@@ -151,12 +160,6 @@ object KeepPlaying {
     var windowCenter by mutableStateOf(Offset.Unspecified)
         internal set
 
-    /**
-     * Where the picture was on screen (window px) when the bar or window opened its video:
-     * YouTube's player grows from there instead of from the bar's place.
-     */
-    internal var openFrom by mutableStateOf<Rect?>(null)
-
     /** The docked video's shape (width / height) as last known: the bar's window keeps it while no player says. */
     internal var knownAspect: Float? = null
 
@@ -181,7 +184,7 @@ object KeepPlaying {
 
     /** The room the nav bar makes at its start for the merged circle (0..1 of it). */
     val navRoom: Float
-        get() = if (BiliKeeper.held != null || LiveKeeper.held != null || (Player.session != null && !Player.expanded)) mergeRaw else navRoomLeaving.value
+        get() = if (BiliKeeper.held != null || LiveKeeper.held != null) mergeRaw else navRoomLeaving.value
 
     /** A circle swiped off the nav bar: the room it leaves behind closes on a spring (else 0 at once). */
     private val navRoomLeaving = Animatable(0f)
@@ -386,8 +389,7 @@ internal fun DockFlightEffect(live: Boolean = false, enabled: () -> Boolean) {
         val stack = nav.backStack
         fun shellBeneath(): Boolean {
             val i = stack.indexOfLast { it.toString() == key }
-            val beneath = stack.getOrNull(i - 1)
-            return beneath == Route.Main || beneath == com.gpo.pilipala.yt.navigation.Route.Main
+            return stack.getOrNull(i - 1) == Route.Main
         }
         val dock = com.gpo.pilipala.navigation.transition.HeroDock(
             key = key,
@@ -565,9 +567,8 @@ internal object LiveKeeper {
         Route.LiveRoom(r.roomId, r.info?.cover.orEmpty(), r.info?.title.orEmpty())
 }
 
-/** What the bar draws and does, whichever part is playing. */
+/** What the bar draws and does for the held player. */
 private class Playing(
-    val source: VideoSource,
     val title: String,
     val cover: String,
     val isPlaying: Boolean,
@@ -590,9 +591,8 @@ private fun currentPlaying(): Playing? {
     LiveKeeper.held?.let { room ->
         val route = LiveKeeper.route(room)
         return Playing(
-            source = VideoSource.Bilibili,
             title = room.info?.title.orEmpty(),
-            cover = MixItems.secure(room.info?.cover.orEmpty()),
+            cover = Images.normalize(room.info?.cover),
             isPlaying = room.isPlaying,
             progress = 0f,
             toggle = { room.togglePlay() },
@@ -604,15 +604,12 @@ private fun currentPlaying(): Playing? {
             live = true,
         )
     }
-    // Both kept: the one playing (starting either pauses the other).
-    val ytUp = Player.session != null && !Player.expanded
-    val bili = BiliKeeper.held?.takeIf { it.isPlaying || !ytUp || !Player.isPlaying }
+    val bili = BiliKeeper.held
     if (bili != null) {
         val t = bili.target
         return Playing(
-            source = VideoSource.Bilibili,
             title = t?.title.orEmpty(),
-            cover = MixItems.secure(t?.cover.orEmpty()),
+            cover = Images.normalize(t?.cover),
             isPlaying = bili.isPlaying,
             progress = if (bili.durationMs > 0) bili.positionMs.toFloat() / bili.durationMs else 0f,
             toggle = { bili.togglePlay() },
@@ -621,32 +618,6 @@ private fun currentPlaying(): Playing? {
             close = { BiliKeeper.close() },
             player = bili.player.takeIf { !bili.audioOnly },
             route = BiliKeeper.route(bili),
-        )
-    }
-    // The YouTube player collapsed: this bar is its mini player.
-    // A video that failed (or a live stream that ended) leaves the bar instead of sitting there blank.
-    val yt = Player.session?.takeIf { !Player.expanded && !Player.overlayUp && it.error == null }
-    if (yt != null) {
-        // The overlay's picture just landed on the tile: carry on from it without a fade.
-        LaunchedEffect(yt.url) { KeepPlaying.arrive(null) }
-        var position by remember { mutableStateOf(0L) }
-        LaunchedEffect(yt) {
-            while (true) {
-                position = Player.exo.currentPosition
-                kotlinx.coroutines.delay(500)
-            }
-        }
-        return Playing(
-            source = VideoSource.YouTube,
-            title = yt.title,
-            cover = yt.thumbnail,
-            isPlaying = Player.isPlaying,
-            progress = if (Player.durationMs > 0) position.toFloat() / Player.durationMs else 0f,
-            toggle = { Player.toggle() },
-            seekBy = { d -> Player.exo.seekTo((Player.exo.currentPosition + d).coerceAtLeast(0)) },
-            open = { Player.expanded = true },
-            close = { Player.close() },
-            player = Player.exo.takeIf { yt.info != null && !Player.audioOnly },
         )
     }
     return null
@@ -741,7 +712,7 @@ internal fun railCircle(nav: Rect, circle: Float, density: androidx.compose.ui.u
 /** Extra bottom room a shell list needs while the bar sits above the nav bar (phones). */
 @Composable
 fun miniBarInset(): Dp {
-    val showing = BiliKeeper.held != null || LiveKeeper.held != null || Player.session != null
+    val showing = BiliKeeper.held != null || LiveKeeper.held != null
     return if (showing) BarHeightPhone + NavGap else 0.dp
 }
 
@@ -945,9 +916,6 @@ fun MiniBarHost() {
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
-    // A YouTube video that failed while collapsed: its player goes, not just its bar.
-    val failed = Player.session?.takeIf { !Player.expanded && it.error != null }
-    LaunchedEffect(failed) { if (failed != null) Player.close() }
     // 继续播放 switched off in 设置 while a Bilibili video is docked: it stops now, not at the next video.
     LaunchedEffect(Unit) {
         KeepPlaying.mode.state.collect {
@@ -1568,7 +1536,6 @@ private fun expandCircle() {
 private fun openDock(frame: MiniFrame, p: Playing) {
     val tile = frame.geo.tile
     PlayerHost.openingFromDock(DockForm(KeepPlaying.rest, KeepPlaying.windowCorner, KeepPlaying.windowCenter, tile, frame.geo.tileCorner))
-    if (p.source == VideoSource.YouTube) KeepPlaying.openFrom = tile
     KeepPlaying.openingFromDock = true
     MiniLog.event("open from dock", "${KeepPlaying.rest} at $tile")
     p.open()

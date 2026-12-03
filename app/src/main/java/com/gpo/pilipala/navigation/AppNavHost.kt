@@ -171,16 +171,11 @@ fun AppNavHost(navigator: Navigator) {
             com.gpo.pilipala.ui.shell.SideRailHost(transitions, navigator)
             HeroOverlay(transitions)
             BackInputBlocker(transitions)
-            // The YouTube player floats over every page of the one stack (it is not a route).
-            com.gpo.pilipala.yt.feature.player.PlayerOverlayHost()
         }
     }
 }
 
-/**
- * The shell under every page, whichever sources are ticked: it hides what only Bilibili has when
- * YouTube is ticked alone, so ticking a source never swaps the whole screen.
- */
+/** The shell under every page. */
 @androidx.compose.runtime.Composable
 private fun HomeShell() = MainShell()
 
@@ -189,9 +184,6 @@ private val GestureSpanMax = 600.dp
 
 private val appEntryProvider = entryProvider<NavKey> {
     entry<Route.Main> { HomeShell() }
-    // YouTube's own shell key, should one ever be on the stack (a link from an older state).
-    entry<com.gpo.pilipala.yt.navigation.Route.Main> { HomeShell() }
-    with(com.gpo.pilipala.yt.navigation.AppNavHostPages) { youtubePages() }
     entry<Route.Video> { VideoDetailScreen(it) }
     entry<Route.Bangumi> { BangumiDetailScreen(it) }
     entry<Route.LiveRoom> { LiveRoomScreen(it) }
@@ -215,8 +207,6 @@ private val appEntryProvider = entryProvider<NavKey> {
     entry<Route.FavDetail> { FavDetailScreen(it) }
     entry<Route.Later> { LaterScreen() }
     entry<Route.MyHome> { com.gpo.pilipala.feature.mine.MineScreen(asPage = true) }
-    entry<Route.MixList> { com.gpo.pilipala.feature.sources.MixListScreen(it) }
-    entry<Route.YtPlaylist> { com.gpo.pilipala.feature.sources.YtPlaylistScreen(it) }
     entry<Route.History> { HistoryScreen() }
     entry<Route.Downloads> { com.gpo.pilipala.feature.download.DownloadsScreen() }
     entry<Route.OfflinePlayer> { com.gpo.pilipala.feature.download.OfflinePlayerScreen(it) }
@@ -225,7 +215,7 @@ private val appEntryProvider = entryProvider<NavKey> {
     entry<Route.Follow> { FollowScreen(it) }
     entry<Route.Fans> { FansScreen(it) }
     entry<Route.Blacklist> { BlacklistScreen() }
-    entry<Route.Messages> { com.gpo.pilipala.feature.sources.MessagesHome() }
+    entry<Route.Messages> { MessagesScreen() }
     entry<Route.MessageList> { MessageListScreen(it) }
     entry<Route.WhisperDetail> { WhisperDetailScreen(it) }
     entry<Route.Login> { LoginScreen() }

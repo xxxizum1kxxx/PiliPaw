@@ -1,13 +1,11 @@
 package com.gpo.pilipala.feature.sources
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -15,7 +13,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,31 +24,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import com.gpo.pilipala.core.source.VideoSource
+import com.gpo.pilipala.core.account.Account
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** What the fan offers: each account's page, then 设置. */
-private sealed interface HoldItem {
-    data class Home(val source: VideoSource) : HoldItem
-    data object Settings : HoldItem
-}
+/** What the fan offers: the account page (我的 / 登录), then 设置. */
+private enum class HoldItem { Home, Settings }
 
-private val Items: List<HoldItem> = VideoSource.entries.map { HoldItem.Home(it) } + HoldItem.Settings
+private val Items = HoldItem.entries
 
 private val ItemSize = 52.dp
 private val ItemStep = 68.dp
@@ -66,13 +61,13 @@ internal class HoldMenu {
 }
 
 /**
- * Press and hold the avatar: the accounts (and 设置) drop out of it in a column, one after another;
+ * Press and hold the avatar: 我的/登录 and 设置 drop out of it in a column, one after another;
  * the finger slides down along them, each one it meets swells and ticks; letting go opens it, letting go
  * anywhere else does nothing. A short tap still opens the panel (the gesture only takes over once
  * the hold is long enough).
  */
 @Composable
-internal fun rememberHoldMenu(onHome: (VideoSource) -> Unit, onSettings: () -> Unit): HoldMenu {
+internal fun rememberHoldMenu(onHome: () -> Unit, onSettings: () -> Unit): HoldMenu {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val state = remember { HoldMenu() }
@@ -117,9 +112,9 @@ internal fun rememberHoldMenu(onHome: (VideoSource) -> Unit, onSettings: () -> U
             state.holding = false
             state.hover = -1
             when (chosen) {
-                is HoldItem.Home -> {
+                HoldItem.Home -> {
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    home(chosen.source)
+                    home()
                 }
                 HoldItem.Settings -> {
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -133,7 +128,7 @@ internal fun rememberHoldMenu(onHome: (VideoSource) -> Unit, onSettings: () -> U
     return state
 }
 
-private fun itemCenterY(state: HoldMenu, density: androidx.compose.ui.unit.Density, i: Int): Float =
+private fun itemCenterY(state: HoldMenu, density: Density, i: Int): Float =
     with(density) { state.anchorH + FirstGap.toPx() + ItemSize.toPx() / 2 + i * ItemStep.toPx() }
 
 /**
@@ -150,6 +145,7 @@ internal fun HoldFan(state: HoldMenu) {
     val hover = state.hover
     val anchorW = state.anchorW
     val anchorH = state.anchorH
+    val user by Account.user.collectAsState()
     fun itemCenterY(i: Int): Float = itemCenterY(state, density, i)
     val end = LocalHoldFanEnd.current
     val fanW = with(density) { FanWidth.toPx() }
@@ -159,14 +155,12 @@ internal fun HoldFan(state: HoldMenu) {
             // The popup window is as big as this box: room for the whole column and its labels.
             Box(Modifier.size(FanWidth, with(density) { (anchorH + FirstGap.toPx() + Items.size * ItemStep.toPx() + 16.dp.toPx()).toDp() })) {
                 Items.forEachIndexed { i, item ->
-                    // One after another: each item starts a little later than the one before.
                     val local = ((shown - i * 0.12f) / (1f - (Items.size - 1) * 0.12f)).coerceIn(0f, 1f)
                     val lift by animateFloatAsState(if (hover == i) 1f else 0f, YoinMotion.fastSpatialSpec(), label = "holdLift")
                     val cy = itemCenterY(i)
                     val half = with(density) { ItemSize.toPx() / 2 }
                     val y = ((cy - half) * local + (anchorH / 2f - half) * (1f - local)).roundToInt()
-                    // Mirrored at the right edge: the item under the avatar, its label before it.
-                    androidx.compose.foundation.layout.Row(
+                    Row(
                         Modifier.layout { measurable, constraints ->
                             val p = measurable.measure(constraints)
                             val itemX = if (end) fanW - anchorW / 2f - half else anchorW / 2f - half
@@ -175,7 +169,8 @@ internal fun HoldFan(state: HoldMenu) {
                         },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (end) HoldLabel(item, lift, end = true)
+                        val homeLabel = if (user != null) "我的" else "登录"
+                        if (end) HoldLabel(item, homeLabel, lift, end = true)
                         Box(
                             Modifier
                                 .size(ItemSize)
@@ -191,11 +186,11 @@ internal fun HoldFan(state: HoldMenu) {
                             contentAlignment = Alignment.Center,
                         ) {
                             when (item) {
-                                is HoldItem.Home -> HoldAvatar(item.source)
+                                HoldItem.Home -> BilibiliAvatar(ItemSize)
                                 HoldItem.Settings -> Icon(YoinSymbols.Settings, "设置", tint = MaterialTheme.colorScheme.onSurface)
                             }
                         }
-                        if (!end) HoldLabel(item, lift, end = false)
+                        if (!end) HoldLabel(item, homeLabel, lift, end = false)
                     }
                 }
             }
@@ -205,10 +200,10 @@ internal fun HoldFan(state: HoldMenu) {
 
 /** The label beside the item the finger is on (after it, or before it at the right edge). */
 @Composable
-private fun HoldLabel(item: HoldItem, lift: Float, end: Boolean) {
+private fun HoldLabel(item: HoldItem, homeLabel: String, lift: Float, end: Boolean) {
     Text(
         when (item) {
-            is HoldItem.Home -> item.source.label
+            HoldItem.Home -> homeLabel
             HoldItem.Settings -> "设置"
         },
         style = MaterialTheme.typography.labelLarge,
@@ -226,8 +221,3 @@ private fun HoldLabel(item: HoldItem, lift: Float, end: Boolean) {
 }
 
 private val FanWidth = 240.dp
-
-@Composable
-private fun HoldAvatar(source: VideoSource) {
-    SourceDotForMenu(source, ItemSize)
-}

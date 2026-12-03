@@ -88,17 +88,9 @@ data class VideoItem(
     val progress: Long = 0,
     /** Non-video targets (live / bangumi / article) — when set, cards open this instead of the video page. */
     val target: Route? = null,
-    /** A YouTube video in a mixed feed: its watch URL; the card plays it in the YouTube player. */
-    val youtubeUrl: String? = null,
-    /** A YouTube video's channel URL, when known (the card menu's 查看频道 / 不看此频道). */
-    val youtubeChannelUrl: String? = null,
 )
 
-/** A card's tap: a YouTube video plays over the page; anything else opens its page. */
-internal fun VideoItem.open(nav: com.gpo.pilipala.navigation.Navigator) {
-    val yt = youtubeUrl
-    if (yt != null) com.gpo.pilipala.yt.feature.player.Player.play(yt) else nav.push(route())
-}
+internal fun VideoItem.open(nav: com.gpo.pilipala.navigation.Navigator) = nav.push(route())
 
 private val CoverShape = ContinuousRoundedCornerShape(12.dp)
 
@@ -109,7 +101,6 @@ private val CoverShape = ContinuousRoundedCornerShape(12.dp)
 @Composable
 private fun cardLongClick(item: VideoItem, onLongClick: (() -> Unit)?): (() -> Unit)? {
     if (onLongClick != null) return onLongClick
-    item.youtubeUrl?.let { url -> return youtubeLongClick(item, url) }
     if (!item.isPlainVideo) return null
     val haptics = LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
@@ -455,33 +446,11 @@ fun DurationChip(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/**
- * The cover's top corner: the badge (直播 / 番剧…), then for a YouTube video the source mark,
- * a small play glyph on the same translucent block as [DurationChip] (no text).
- */
+/** The cover's top corner: the badge (直播 / 番剧…). */
 @Composable
 private fun CoverMarks(item: VideoItem, modifier: Modifier = Modifier) {
-    if (item.badge.isEmpty() && item.youtubeUrl == null) return
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (item.badge.isNotEmpty()) CoverBadge(item.badge)
-        if (item.youtubeUrl != null) SourceGlyph()
-    }
-}
-
-/** YouTube's mark on a cover: a play triangle on the duration chip's translucent block. */
-@Composable
-fun SourceGlyph(modifier: Modifier = Modifier) {
-    val style = MaterialTheme.typography.labelSmall.centered()
-    Box(
-        modifier
-            .seamText()
-            .clip(ContinuousRoundedCornerShape(6.dp))
-            .background(Color.Black.copy(alpha = 0.6f))
-            .padding(horizontal = 5.dp, vertical = 3.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(YoinSymbols.PlayFilled, contentDescription = "YouTube", Modifier.size(style.inlineIconSize()), tint = Color.White)
-    }
+    if (item.badge.isEmpty()) return
+    CoverBadge(item.badge, modifier)
 }
 
 /**
@@ -567,17 +536,5 @@ fun rememberTagPlaceholder(text: String): Placeholder {
             val h = size.height + 2 * TagDefaults.InlineVerticalPadding.toPx()
             Placeholder(w.toSp(), h.toSp(), PlaceholderVerticalAlign.TextCenter)
         }
-    }
-}
-
-/** A YouTube card: the same video card menu, in its YouTube form (VideoCardMenu). */
-@Composable
-private fun youtubeLongClick(item: VideoItem, @Suppress("UNUSED_PARAMETER") url: String): () -> Unit {
-    val haptics = LocalHapticFeedback.current
-    var menu by remember { mutableStateOf(false) }
-    if (menu) VideoCardMenu(item, onDismiss = { menu = false })
-    return {
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        menu = true
     }
 }

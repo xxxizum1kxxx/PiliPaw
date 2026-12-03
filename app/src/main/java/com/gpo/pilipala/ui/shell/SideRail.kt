@@ -88,10 +88,9 @@ internal class RailModel(
     val hasLongPress: (Int) -> Boolean,
     val badge: (Int) -> Boolean,
     val onLongPress: (Int) -> Unit,
-    /** Bilibili's suggested word, the search field's placeholder ("" without Bilibili). */
+    /** Bilibili's suggested word, the search field's placeholder. */
     val searchHint: String,
-    /** 消息, only while Bilibili is ticked. */
-    val onMessages: (() -> Unit)?,
+    val onMessages: () -> Unit,
 )
 
 /**
@@ -167,7 +166,7 @@ internal fun SideRailHost(transitions: PageTransitions, navigator: Navigator) {
 
     // In with the shell on top, out under any page; a back gesture to the shell brings it in with the finger.
     val stack = navigator.backStack
-    fun isShell(key: Any?) = key == Route.Main || key == com.gpo.pilipala.yt.navigation.Route.Main
+    fun isShell(key: Any?) = key == Route.Main
     val shellOnTop = isShell(stack.lastOrNull())
     val shellBeneath = isShell(stack.getOrNull(stack.size - 2))
     val phase = transitions.phase
@@ -289,17 +288,12 @@ internal fun SideRailHost(transitions: PageTransitions, navigator: Navigator) {
                         ) {
                             Icon(YoinSymbols.Search, contentDescription = "搜索")
                         }
-                        val messages = model.onMessages
-                        if (messages != null) {
-                            IconButton(
-                                onClick = messages,
-                                shapes = IconButtonDefaults.shapes(),
-                                modifier = Modifier.size(48.dp).splashReveal().solid("messages"),
-                            ) {
-                                Icon(YoinSymbols.Mail, contentDescription = "消息")
-                            }
-                        } else {
-                            solid.remove("messages")
+                        IconButton(
+                            onClick = model.onMessages,
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier.size(48.dp).splashReveal().solid("messages"),
+                        ) {
+                            Icon(YoinSymbols.Mail, contentDescription = "消息")
                         }
                     }
                     FloatingNavBar(

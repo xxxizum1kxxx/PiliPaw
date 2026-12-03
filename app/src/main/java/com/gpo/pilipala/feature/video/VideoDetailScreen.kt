@@ -118,7 +118,7 @@ fun VideoDetailScreen(route: Route.Video) {
         // A swipe down on the inline picture leaves the page (into the mini bar with 继续播放).
         // 继续播放 with videos to go back to: the back button shows its three dots.
         val backHasMore = com.gpo.pilipala.feature.sources.KeepPlaying.on && vm.queue == null &&
-            com.gpo.pilipala.feature.sources.WatchTrail.entries.any { it.source == com.gpo.pilipala.core.source.VideoSource.Bilibili }
+            com.gpo.pilipala.feature.sources.WatchTrail.entries.isNotEmpty()
         androidx.compose.runtime.CompositionLocalProvider(
             com.gpo.pilipala.feature.player.LocalPictureSwipeDown provides rememberVideoSwipeDown(),
             com.gpo.pilipala.feature.sources.LocalBackHasMore provides backHasMore,
@@ -248,7 +248,7 @@ private fun VideoDetailContent(vm: VideoDetailViewModel, route: Route.Video) {
     val pinchToListen = remember { PinchToListenHost() }
     // 继续播放's way back: videos this page switched away from in place (WatchTrail).
     val trailMenu = com.gpo.pilipala.feature.sources.rememberTrailMenuState()
-    val trailEntries = com.gpo.pilipala.feature.sources.WatchTrail.entries.filter { it.source == com.gpo.pilipala.core.source.VideoSource.Bilibili }
+    val trailEntries = com.gpo.pilipala.feature.sources.WatchTrail.entries
     val trailOn = com.gpo.pilipala.feature.sources.KeepPlaying.on && vm.queue == null && trailEntries.isNotEmpty()
     val latestTrailOn by rememberUpdatedState(trailOn)
     val pageTransitions = LocalPageTransitions.current
@@ -367,7 +367,6 @@ private fun VideoDetailContent(vm: VideoDetailViewModel, route: Route.Video) {
         } else {
             com.gpo.pilipala.feature.sources.TrailEntry(
                 key = vm.bvid,
-                source = com.gpo.pilipala.core.source.VideoSource.Bilibili,
                 title = vm.detail?.title ?: t.title,
                 cover = vm.cover.ifEmpty { t.cover },
                 positionMs = playerState.positionMs,
@@ -651,7 +650,6 @@ private fun VideoDetailContent(vm: VideoDetailViewModel, route: Route.Video) {
         VideoSheet.Fav -> FavSheet(
             a,
             onDismiss = { sheet = null },
-            mixItem = d?.let { com.gpo.pilipala.feature.sources.MixItems.bili(it.bvid, it.title, it.pic, it.ownerName, it.ownerMid, it.duration) },
         )
         VideoSheet.Share -> if (d != null) {
             com.gpo.pilipala.feature.videomenu.VideoShareSheet(

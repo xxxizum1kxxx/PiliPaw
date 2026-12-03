@@ -3,16 +3,13 @@ package com.gpo.pilipala.feature.sources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.gpo.pilipala.core.source.VideoSource
 
 /**
  * A video left in place for another (继续播放 only): the related video or link that replaced it on
- * the same page. [key] is the video's identity (B站 bvid, YouTube url); [target] what reopens it
- * (a B站 Route.Video, a YouTube url and card).
+ * the same page. [key] is the video's identity (bvid); [target] what reopens it (Route.Video).
  */
 data class TrailEntry(
     val key: String,
-    val source: VideoSource,
     val title: String,
     val cover: String,
     val positionMs: Long,

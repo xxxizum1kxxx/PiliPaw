@@ -80,11 +80,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import com.gpo.pilipala.core.source.Sources
-import com.gpo.pilipala.core.source.VideoSource
 import com.gpo.pilipala.ui.theme.YoinMotion
-import com.gpo.pilipala.yt.YtApp
-import com.gpo.pilipala.yt.YtLinks
 
 class MainActivity : ComponentActivity() {
     /** [resume]: from the media notification — the playing page may already be on top. */
@@ -153,11 +149,9 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { snapshotFlow { PipSignals.entering }.collect { syncPipWindows() } }
         handleIntent(intent)
         setContent {
-            val enabled by Sources.enabled.collectAsState()
-            LaunchedEffect(enabled) { if (VideoSource.YouTube in enabled) YtApp.activate() }
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                 AppRoot()
-                // 继续播放's bar, above every page, for either source's player.
+                // 继续播放's bar, above every page.
                 PiliTheme { com.gpo.pilipala.feature.sources.MiniBarHost() }
             }
         }
@@ -181,11 +175,8 @@ class MainActivity : ComponentActivity() {
                         navigator.push(link.route)
                     }
                 }
-                // A Bilibili page asked for from outside a page (the mini bar, a Mix row).
+                // A Bilibili page asked for from outside a page (the mini bar).
                 LaunchedEffect(Unit) { for (route in com.gpo.pilipala.feature.sources.BiliLinks.pending) navigator.push(route) }
-                // YouTube's pages go on the same stack: its navigator hands every push to this one.
-                val ytNavigator = remember(backStack) { com.gpo.pilipala.yt.navigation.Navigator(backStack, this@MainActivity, host = navigator) }
-                LaunchedEffect(Unit) { for (url in YtLinks.pending) ytNavigator.openUrl(url) }
                 LaunchedEffect(Unit) {
                     for (id in feedOpens) {
                         // Back to the shell's 首页, which switches to the feed's tab.
@@ -200,7 +191,6 @@ class MainActivity : ComponentActivity() {
                     LocalSnackbarHost provides snackbar,
                     com.gpo.pilipala.ui.components.LocalToastScope provides rootScope,
                     LocalSplashHandoff provides handoff,
-                    com.gpo.pilipala.yt.navigation.LocalNavigator provides ytNavigator,
                 ) {
                     // The picture viewer: its own window above every page, sheet and dialog.
                     ImageViewerHost {
@@ -390,18 +380,6 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        // The YouTube player's notification, a YouTube link or a shared one: the YouTube part.
-        if (YtLinks.handleResume(intent)) return
-        val ytLink = when (intent.action) {
-            Intent.ACTION_SEND -> YtLinks.firstLink(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty())
-            Intent.ACTION_VIEW -> intent.dataString?.takeIf(YtLinks::isYoutube)
-            else -> null
-        }
-        if (ytLink != null) {
-            handoff?.divert()
-            YtLinks.pending.trySend(ytLink)
-            return
-        }
         // The feed widget's header: that feed's tab on the home page.
         intent.getStringExtra(FeedWidget.ExtraFeedId)?.takeIf { it.isNotEmpty() }?.let { id ->
             intent.removeExtra(FeedWidget.ExtraFeedId)

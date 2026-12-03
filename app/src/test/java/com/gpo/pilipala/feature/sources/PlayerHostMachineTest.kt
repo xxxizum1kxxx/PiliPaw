@@ -2,7 +2,6 @@ package com.gpo.pilipala.feature.sources
 
 import com.gpo.pilipala.feature.sources.HostAction.Release
 import com.gpo.pilipala.feature.sources.HostAction.ResetDock
-import com.gpo.pilipala.feature.sources.PlayerSlot.YouTube
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -57,55 +56,11 @@ class PlayerHostMachineTest {
         assertEquals(listOf(ResetDock, Release(a)), m.opened(b))
     }
 
-    @Test fun biliDockedThenYoutubeOpens() {
-        val m = PlayerHostMachine()
-        m.opened(a); m.dock(a)
-        assertEquals(listOf(ResetDock, Release(a)), m.opened(YouTube))
-        assertEquals(YouTube, m.front)
-    }
-
-    @Test fun youtubeDockedThenBiliOpens() {
-        val m = PlayerHostMachine()
-        m.opened(YouTube); m.dock(YouTube)
-        assertEquals(listOf(ResetDock, Release(YouTube)), m.opened(a))
-    }
-
-    @Test fun youtubeOpenOverABiliPageThenBiliOpensClosesYoutube() {
-        val m = PlayerHostMachine()
-        m.opened(YouTube)
-        assertEquals(listOf(ResetDock, Release(YouTube)), m.opened(a))
-    }
-
-    @Test fun biliPageUnderYoutubeDoesNotDockWhenLeft() {
-        val m = PlayerHostMachine()
-        m.opened(a)
-        m.opened(YouTube) // a page stays under YouTube's player
-        m.dock(YouTube)
-        assertNull(m.dock(a))
-        assertEquals(YouTube, m.docked)
-    }
-
-    @Test fun playingAPageReleasesTheDockedYoutube() {
-        val m = PlayerHostMachine()
-        m.opened(a)
-        m.opened(YouTube); m.dock(YouTube)
-        assertEquals(listOf(Release(YouTube)), m.started(a))
-        assertNull(m.docked)
-        assertEquals(a, m.front)
-    }
-
     @Test fun playingFromTheMiniBarChangesNothing() {
         val m = PlayerHostMachine()
         m.opened(a); m.dock(a)
         assertEquals(emptyList<HostAction>(), m.started(a))
         assertEquals(a, m.docked)
-    }
-
-    @Test fun youtubeReopenedFromItsBar() {
-        val m = PlayerHostMachine()
-        m.opened(YouTube); m.dock(YouTube)
-        assertEquals(listOf(ResetDock), m.opened(YouTube))
-        assertEquals(emptyList<HostAction>(), m.dock(YouTube)!!)
     }
 
     @Test fun releasedClearsBoth() {
@@ -131,14 +86,6 @@ class PlayerHostMachineTest {
         // Once only: the next time it docks as the plain bar.
         m.opened(a)
         assertEquals(emptyList<HostAction>(), m.dock(a))
-    }
-
-    @Test fun youtubeOpenedFromItsWindowGoesBackToIt() {
-        val m = PlayerHostMachine()
-        m.opened(YouTube); m.dock(YouTube)
-        m.openingFromDock("circle")
-        m.opened(YouTube)
-        assertEquals(listOf<HostAction>(HostAction.Restore("circle")), m.dock(YouTube))
     }
 
     @Test fun aFreshOpenFromACardDocksAsTheBar() {

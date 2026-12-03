@@ -146,8 +146,6 @@ private fun ColumnScope.StyleBody() {
     val railCapable = androidx.compose.ui.platform.LocalConfiguration.current.let {
         com.gpo.pilipala.ui.components.sideRailFor(maxOf(it.screenWidthDp, it.screenHeightDp), minOf(it.screenWidthDp, it.screenHeightDp))
     }
-    // 底栏 lists only the sections the ticked sources have (订阅 with YouTube alone, 排行 / 动态 with Bilibili).
-    val barSources by com.gpo.pilipala.core.source.Sources.enabled.collectAsState()
     val seamStyle = currentSeamTopStyle()
     // Wallpaper colours exist from 8.1; the system's own dynamic scheme from 12.
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1
@@ -269,7 +267,7 @@ private fun ColumnScope.StyleBody() {
                 onSelect = { AppSettings.set(com.gpo.pilipala.ui.components.SideRailRight, it) },
             )
         }
-        ShellSection.entries.filter { it.removable && it.fits(barSources) }.forEach { section ->
+        ShellSection.entries.filter { it.removable }.forEach { section ->
             item(key = "shell_${section.key}") {
                 SettingsSwitchItem(
                     title = section.tab.label,
@@ -517,7 +515,7 @@ private fun ColumnScope.PlayBody() {
                 keep == 2,
                 { AppSettings.set(com.gpo.pilipala.feature.sources.KeepPlaying.mode, if (it) 2 else 1) },
                 icon = YoinSymbols.PlayFilled,
-                summary = "回到首页时视频收进底部的迷你条，像 YouTube 那样",
+                summary = "回到首页时视频收进底部的迷你条",
             )
         }
         item {
@@ -888,7 +886,6 @@ private fun ColumnScope.ExtraBody() {
             )
         }
     }
-    CloudSyncGroup()
     SettingsGroup("应用") {
         item {
             SettingsItem(
@@ -940,53 +937,4 @@ internal fun CrashLogItem(toast: (String) -> Unit) {
             }
         },
     )
-}
-
-// ── 云同步 ──────────────────────────────────────────────────────────────────
-
-/**
- * 云同步 (feature/sources/PawCloud.kt): on/off, 立即同步, and what the state needs from the user:
- * Google's consent sheet, or, when the Google Cloud project does not know this build, its package
- * and certificate to register.
- */
-@Composable
-private fun ColumnScope.CloudSyncGroup() {
-    val on by com.gpo.pilipala.feature.sources.PawCloud.enabled.state.collectAsState()
-    val state = com.gpo.pilipala.feature.sources.PawCloud.state
-    val consent = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult(),
-    ) { r -> com.gpo.pilipala.feature.sources.PawCloud.resumeAfterConsent(r.resultCode == android.app.Activity.RESULT_OK, r.data) }
-    androidx.compose.runtime.LaunchedEffect(state) {
-        if (state is com.gpo.pilipala.feature.sources.PawCloud.State.NeedsUser) {
-            consent.launch(androidx.activity.result.IntentSenderRequest.Builder(state.sender).build())
-        }
-    }
-    val summary = when (state) {
-        com.gpo.pilipala.feature.sources.PawCloud.State.Syncing -> "正在同步…"
-        is com.gpo.pilipala.feature.sources.PawCloud.State.Done -> "已同步"
-        is com.gpo.pilipala.feature.sources.PawCloud.State.Failed -> "同步失败：" + state.message
-        is com.gpo.pilipala.feature.sources.PawCloud.State.Misconfigured -> "Google Cloud 未登记 ${state.packageName}（SHA-1 ${state.sha1 ?: "未知"}）"
-        else -> "Mix、订阅、稍后再看、歌词和设置；不含登录信息"
-    }
-    SettingsGroup("云同步") {
-        item {
-            SettingsSwitchItem(
-                "同步到 Google Drive",
-                on,
-                { if (it) com.gpo.pilipala.feature.sources.PawCloud.sync(interactive = true) else com.gpo.pilipala.feature.sources.PawCloud.turnOff() },
-                icon = YoinSymbols.Cloud,
-                summary = summary,
-            )
-        }
-        if (on) {
-            item {
-                SettingsItem(
-                    title = "立即同步",
-                    icon = YoinSymbols.Refresh,
-                    enabled = state != com.gpo.pilipala.feature.sources.PawCloud.State.Syncing,
-                    onClick = { com.gpo.pilipala.feature.sources.PawCloud.sync(interactive = true) },
-                )
-            }
-        }
-    }
 }

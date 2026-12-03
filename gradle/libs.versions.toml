@@ -16,7 +16,6 @@ coil = "3.4.0"
 palette = "1.0.0"
 graphicsShapes = "1.1.0"
 zxing = "3.5.3"
-desugar = "2.1.5"
 yoinSymbols = "0.2.0"
 
 [libraries]
@@ -59,7 +58,6 @@ core-splashscreen = { group = "androidx.core", name = "core-splashscreen", versi
 androidx-browser = { group = "androidx.browser", name = "browser", version = "1.8.0" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version = "1.1.7" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
-desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugar" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

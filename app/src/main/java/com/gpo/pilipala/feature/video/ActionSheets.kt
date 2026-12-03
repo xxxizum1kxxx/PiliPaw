@@ -243,23 +243,14 @@ private fun CoinFace(tint: Color, rim: Color, modifier: Modifier) {
 internal fun FavSheet(
     actions: ArchiveActions,
     onDismiss: () -> Unit,
-    mixItem: com.gpo.pilipala.yt.feature.library.LibItem? = null,
-    /** Signed out: only the Mix lists (no account 收藏夹 to load). */
-    accountFolders: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
-    // Mix ticks, kept until 完成 like the 收藏夹 ones.
-    val mixTicks = remember { mutableStateMapOf<String, Boolean>() }
     var folders by remember { mutableStateOf<List<FavFolder>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     val checked = remember { mutableStateMapOf<Long, Boolean>() }
     LaunchedEffect(attempt) {
         error = null
-        if (!accountFolders) {
-            folders = emptyList()
-            return@LaunchedEffect
-        }
         runCatching { actions.loadFolders() }
             .onSuccess { list ->
                 folders = list
@@ -297,10 +288,7 @@ internal fun FavSheet(
                         Modifier.fillMaxWidth().heightIn(max = 420.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp),
                     ) {
-                        if (mixItem != null) {
-                            item(key = "mix") { com.gpo.pilipala.feature.sources.MixTickRows(mixItem, mixTicks) }
-                        }
-                        if (accountFolders) item(key = "new") {
+                        item(key = "new") {
                             NewFolderRow(
                                 onCreated = { folder ->
                                     folders = listOf(folder) + folders.orEmpty()
@@ -357,18 +345,14 @@ internal fun FavSheet(
                     val all = folders.orEmpty()
                     val add = all.filter { checked[it.id] == true && !it.faved }.map { it.id }
                     val del = all.filter { checked[it.id] != true && it.faved }.map { it.id }
-                    val mixChanged = mixItem != null && mixTicks.isNotEmpty()
-                    mixItem?.let { com.gpo.pilipala.feature.sources.applyMixTicks(it, mixTicks, add) }
-                    // The button answers before the sheet goes: 已收藏 / 已取消收藏 / 已保存.
-                    when {
-                        add.isNotEmpty() || del.isNotEmpty() -> actions.saveFav(add, del, announce = false) {
+                    // The button answers before the sheet goes: 已收藏 / 已取消收藏.
+                    if (add.isNotEmpty() || del.isNotEmpty()) {
+                        actions.saveFav(add, del, announce = false) {
                             finisher.finish("完成", if (actions.favored) "已收藏" else "已取消收藏")
                         }
-                        mixChanged -> finisher.finish("完成", "已保存")
-                        else -> {
-                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-                            finisher.close()
-                        }
+                    } else {
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        finisher.close()
                     }
                 },
                 enabled = folders != null && !actions.busy && !finisher.finishing,

@@ -14,7 +14,7 @@ import java.io.File
 
 /**
  * Two-finger gestures adb cannot send. `am instrument` restarts the app, so the test opens a
- * YouTube video itself, collapses it into the mini bar, then spreads (or pinches) two fingers on
+ * video itself, collapses it into the mini bar, then spreads (or pinches) two fingers on
  * the bar's picture, from -e from to -e to px apart, injecting the touches directly. Screenshots
  * land in the app's files/pinch for the host to pull.
  */
@@ -26,7 +26,7 @@ class MiniBarPinchTest {
         val args = InstrumentationRegistry.getArguments()
         val device = UiDevice.getInstance(instr)
         val out = File(instr.targetContext.filesDir, "pinch").apply { mkdirs() }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(args.getString("url", "https://www.youtube.com/watch?v=YnJMUpQWQ1M")))
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(args.getString("url", "https://www.bilibili.com/video/BV1GJ411x7h7")))
             .setClassName(instr.targetContext, "com.gpo.pilipala.MainActivity")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         instr.targetContext.startActivity(intent)

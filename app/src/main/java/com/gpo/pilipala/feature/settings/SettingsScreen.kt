@@ -41,12 +41,6 @@ import com.gpo.pilipala.core.account.Account
 import com.gpo.pilipala.core.account.UserInfo
 import com.gpo.pilipala.core.net.BiliClient
 import com.gpo.pilipala.core.settings.AppSettings
-import com.gpo.pilipala.core.source.Sources
-import com.gpo.pilipala.core.source.VideoSource
-import com.gpo.pilipala.feature.sources.SourceDotForMenu
-import com.gpo.pilipala.yt.core.account.Accounts
-import com.gpo.pilipala.yt.core.account.Profile
-import com.gpo.pilipala.yt.feature.account.SignIn
 import com.gpo.pilipala.navigation.LocalNavigator
 import com.gpo.pilipala.navigation.Route
 import com.gpo.pilipala.ui.components.FameCount
@@ -123,31 +117,15 @@ private fun SettingsList(
     val scope = rememberCoroutineScope()
     val twoPane = selected != null
     val linkState = rememberLinkHostState()
-    val sources by Sources.enabled.collectAsState()
-    val ytProfile by Accounts.youtube.collectAsState()
-    // Only ticked sources show their account; with both, each is headed by its site.
-    val bothAccounts = sources.size > 1
-    val signedIn = VideoSource.entries.filter { source ->
-        source in sources && when (source) {
-            VideoSource.Bilibili -> user != null
-            VideoSource.YouTube -> ytProfile is Profile.SignedIn
-        }
-    }
-    var pickLogout by remember { mutableStateOf(false) }
-    var confirmLogout by remember { mutableStateOf<VideoSource?>(null) }
+    var confirmLogout by remember { mutableStateOf(false) }
 
     SettingsScaffold(title = "设置", pageColor = pageColor) {
-        if (VideoSource.Bilibili in sources) {
-            AccountBlock(
-                label = if (bothAccounts) VideoSource.Bilibili.label else null,
-                user = user,
-                onLogin = { nav.push(Route.Login) },
-                onProfile = { u -> nav.push(Route.Member(u.mid, u.face, u.name)) },
-            )
-        }
-        if (VideoSource.YouTube in sources) {
-            YouTubeAccountBlock(label = if (bothAccounts) VideoSource.YouTube.label else null)
-        }
+        AccountBlock(
+            label = null,
+            user = user,
+            onLogin = { nav.push(Route.Login) },
+            onProfile = { u -> nav.push(Route.Member(u.mid, u.face, u.name)) },
+        )
         OpenLinksCard(linkState)
 
         SettingsGroup("偏好") {
@@ -210,115 +188,35 @@ private fun SettingsList(
             }
         }
 
-        // One 退出登录 for every signed-in account shown; with two, a sheet asks which.
-        if (signedIn.isNotEmpty()) {
+        if (user != null) {
             SettingsGroup(null) {
                 item {
                     SettingsItem(
                         title = "退出登录",
                         icon = YoinSymbols.Logout,
                         titleColor = MaterialTheme.colorScheme.error,
-                        onClick = { if (signedIn.size > 1) pickLogout = true else confirmLogout = signedIn.single() },
+                        onClick = { confirmLogout = true },
                     )
                 }
             }
         }
     }
 
-    if (pickLogout) {
-        ChoiceSheet(
-            title = "退出登录",
-            choices = signedIn.map { Choice<VideoSource?>(it, it.label) },
-            selected = null,
-            onSelect = { confirmLogout = it },
-            onDismiss = { pickLogout = false },
-            summary = { source ->
-                when (source) {
-                    VideoSource.Bilibili -> user?.name
-                    VideoSource.YouTube -> (ytProfile as? Profile.SignedIn)?.let { it.name.ifEmpty { it.handle } }
-                    null -> null
-                }
-            },
-            leading = { source -> if (source != null) SourceDotForMenu(source, 40.dp) },
-        )
-    }
-
-    confirmLogout?.let { source ->
-        val title = logoutTitle(source)
+    if (confirmLogout) {
         AlertDialog(
-            onDismissRequest = { confirmLogout = null },
+            onDismissRequest = { confirmLogout = false },
             icon = { Icon(YoinSymbols.Logout, null) },
-            title = { Text(title) },
+            title = { Text("退出登录") },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmLogout = null
-                    when (source) {
-                        VideoSource.Bilibili -> {
-                            clearAllCookies()
-                            scope.launch { BiliClient.ensureBuvid() }
-                        }
-                        VideoSource.YouTube -> SignIn.signOut()
-                    }
-                    toast("已$title")
+                    confirmLogout = false
+                    clearAllCookies()
+                    scope.launch { BiliClient.ensureBuvid() }
+                    toast("已退出登录")
                 }) { Text("退出") }
             },
-            dismissButton = { TextButton(onClick = { confirmLogout = null }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } },
         )
-    }
-}
-
-private fun logoutTitle(source: VideoSource): String = when (source) {
-    VideoSource.Bilibili -> "退出哔哩哔哩登录"
-    VideoSource.YouTube -> "退出 YouTube 登录"
-}
-
-/**
- * The YouTube account, under [label] when Bilibili's sits beside it: signed in, its avatar,
- * name and handle (opens its page: subscriptions, library, its own options); signed out, 登录.
- */
-@Composable
-private fun YouTubeAccountBlock(label: String?) {
-    val profile by Accounts.youtube.collectAsState()
-    val ytNav = com.gpo.pilipala.yt.navigation.LocalNavigator.current
-    val p = profile as? Profile.SignedIn
-    val circle = androidx.compose.foundation.shape.CircleShape
-    SettingsGroup(label) {
-        item {
-            SettingsItem(
-                title = p?.name?.ifEmpty { p.handle.ifEmpty { "已登录" } } ?: "登录",
-                summary = if (p == null) "未登录" else p.handle.takeIf { it.isNotEmpty() && p.name.isNotEmpty() },
-                onClick = { ytNav.push(if (p == null) com.gpo.pilipala.yt.navigation.Route.SignIn else com.gpo.pilipala.yt.navigation.Route.Settings) },
-                leading = {
-                    if (p != null && p.avatar.isNotEmpty()) NetImage(p.avatar, Modifier.size(56.dp), shape = circle, thumbWidth = 112.dp)
-                    else GlyphTile(YoinSymbols.Person, circle)
-                },
-                trailing = { Icon(YoinSymbols.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp)) },
-            )
-        }
-        if (p != null) {
-            item {
-                // What each signed-in list gets back from YouTube, copied to send (cookie names only).
-                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                val toast = com.gpo.pilipala.ui.components.rememberToast()
-                val scope = androidx.compose.runtime.rememberCoroutineScope()
-                var busy by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-                SettingsItem(
-                    title = "复制 YouTube 诊断信息",
-                    summary = if (busy) "正在问 YouTube…" else "首页、订阅、赞过的视频各自返回了什么",
-                    onClick = {
-                        if (busy) return@SettingsItem
-                        busy = true
-                        scope.launch {
-                            val text = runCatching { com.gpo.pilipala.yt.core.extractor.YtDiag.report() }.getOrElse { "诊断失败: ${it.message}" }
-                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(text))
-                            busy = false
-                            toast("已复制诊断信息")
-                        }
-                    },
-                    leading = { GlyphTile(YoinSymbols.Info, circle) },
-                )
-            }
-        }
     }
 }
 
