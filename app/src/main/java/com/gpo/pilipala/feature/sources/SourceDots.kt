@@ -27,8 +27,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -123,15 +125,19 @@ private fun AvatarQuickPill(
     if (dismissInstant || (!expanded && progress <= 0.01f)) return
     val end = LocalHoldFanEnd.current
     val p = progress.coerceIn(0f, 1f)
+    val shadowPad = 8.dp
+    val padPx = with(LocalDensity.current) { shadowPad.roundToPx() }
     Popup(
         alignment = if (end) Alignment.TopEnd else Alignment.TopStart,
+        offset = IntOffset(if (end) padPx else -padPx, -padPx),
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = true, clippingEnabled = false),
     ) {
         Surface(
+            modifier = Modifier.padding(shadowPad),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = (4f * p).dp,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shadowElevation = (3f * p).dp,
         ) {
             Row(
                 Modifier.height(slotSize),
