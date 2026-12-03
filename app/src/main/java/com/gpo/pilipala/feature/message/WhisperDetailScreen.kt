@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -67,7 +68,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -101,6 +101,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
@@ -119,6 +122,7 @@ import com.gpo.pilipala.core.net.asString
 import com.gpo.pilipala.core.net.double
 import com.gpo.pilipala.core.net.int
 import com.gpo.pilipala.core.net.long
+import com.gpo.pilipala.core.net.obj
 import com.gpo.pilipala.core.net.objects
 import com.gpo.pilipala.core.net.str
 import com.gpo.pilipala.core.util.Fmt
@@ -126,6 +130,7 @@ import com.gpo.pilipala.core.util.IdUtils
 import com.gpo.pilipala.feature.media.LocalImageViewer
 import com.gpo.pilipala.feature.media.ViewerImage
 import com.gpo.pilipala.feature.media.imageViewerOrigin
+import com.gpo.pilipala.navigation.LinkRouter
 import com.gpo.pilipala.navigation.LocalNavigator
 import com.gpo.pilipala.navigation.Route
 import com.gpo.pilipala.ui.components.Avatar
@@ -143,6 +148,7 @@ import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.pilipala.feature.sources.miniPlayerFloatOnly
 import com.gpo.yoin.symbols.YoinSymbols
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 
 @Composable
 fun WhisperDetailScreen(route: Route.WhisperDetail) {
@@ -604,67 +610,194 @@ private fun SystemItem(m: WhisperMsg, onCopy: (String) -> Unit, modifier: Modifi
         }
         else -> { // 10 notify_msg
             val onContainer = MaterialTheme.colorScheme.onSecondaryContainer
-            val title = c.str("title")
-            val (text, link) = stripLinkMarkup(c.str("text"))
-            val modules = c.arr("modules").objects().map { it.str("title") to it.str("detail") }
-            val jumps = listOf("", "_2", "_3").mapNotNull { s ->
-                c.str("jump_uri$s").takeIf { it.isNotEmpty() }?.let { uri -> c.str("jump_text$s").ifEmpty { "查看详情" } to uri }
+            val card = remember(c) { parseNotifyCard(c) }
+            val time = Fmt.relativeTime(m.timestamp)
+            val cardInteraction = when {
+                card.cardJump != null -> Modifier.combinedClickable(
+                    onClick = { nav.openUrl(card.cardJump, card.title) },
+                    onLongClick = if (card.copyText.isNotEmpty()) ({ onCopy(card.copyText) }) else null,
+                    onLongClickLabel = if (card.copyText.isNotEmpty()) "复制" else null,
+                )
+                card.copyText.isNotEmpty() -> Modifier
+                    .semantics {
+                        onLongClick(label = "复制") {
+                            onCopy(card.copyText)
+                            true
+                        }
+                    }
+                    .pointerInput(card.copyText, onCopy) { detectTapGestures(onLongPress = { onCopy(card.copyText) }) }
+                else -> Modifier
             }
-            val jump = if (jumps.isEmpty()) link ?: c.str("jump_url") else ""
-            val copyText = (listOf(title, text) + modules.map { (k, v) -> "$k：$v" }).filter { it.isNotBlank() }.joinToString("\n")
             Column(
                 modifier
                     .widthIn(max = 340.dp)
                     .fillMaxWidth()
                     .clip(ContinuousRoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.secondaryContainer)
-                    .then(
-                        if (jump.isNotEmpty()) {
-                            Modifier.combinedClickable(onClick = { nav.openUrl(jump) }, onLongClick = { onCopy(copyText) })
-                        } else {
-                            Modifier.pointerInput(copyText) { detectTapGestures(onLongPress = { onCopy(copyText) }) }
-                        },
-                    )
+                    .then(cardInteraction)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = onContainer,
-                )
-                Text(
-                    Fmt.relativeTime(m.timestamp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = onContainer.copy(alpha = 0.7f),
-                )
-                if (text.isNotEmpty()) {
-                    Text(text, style = MaterialTheme.typography.bodyMedium, color = onContainer)
+                if (card.title.isNotEmpty()) {
+                    Text(
+                        card.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = onContainer,
+                    )
                 }
-                modules.forEach { (label, detail) ->
+                if (time.isNotEmpty()) {
+                    Text(
+                        time,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = onContainer.copy(alpha = 0.7f),
+                    )
+                }
+                if (card.text.isNotEmpty()) {
+                    Text(card.text, style = MaterialTheme.typography.bodyMedium, color = onContainer)
+                }
+                card.modules.forEach { mod ->
                     Column {
-                        Text(label, style = MaterialTheme.typography.labelMedium, color = onContainer.copy(alpha = 0.7f))
-                        Text(detail, style = MaterialTheme.typography.bodyMedium, color = onContainer)
+                        if (mod.label.isNotEmpty()) {
+                            Text(mod.label, style = MaterialTheme.typography.labelMedium, color = onContainer.copy(alpha = 0.7f))
+                        }
+                        if (mod.detail.isNotEmpty()) {
+                            Text(mod.detail, style = MaterialTheme.typography.bodyMedium, color = onContainer)
+                        }
                     }
                 }
-                jumps.forEach { (label, uri) ->
-                    HorizontalDivider(Modifier.padding(top = 4.dp), color = onContainer.copy(alpha = 0.12f))
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(ContinuousRoundedCornerShape(8.dp))
-                            .clickable { nav.openUrl(uri) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                if (card.jumps.isNotEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = onContainer)
-                        Icon(YoinSymbols.ChevronRight, null, Modifier.size(18.dp), tint = onContainer.copy(alpha = 0.7f))
+                        card.jumps.forEach { jump ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 40.dp)
+                                    .clip(ContinuousRoundedCornerShape(12.dp))
+                                    .background(onContainer.copy(alpha = 0.08f))
+                                    .clickable(role = Role.Button) { nav.openUrl(jump.uri, card.title.ifEmpty { jump.label }) }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    jump.label,
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = onContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(YoinSymbols.ChevronRight, null, Modifier.size(18.dp), tint = onContainer.copy(alpha = 0.7f))
+                            }
+                        }
                     }
                 }
             }
         }
     }
+}
+
+internal data class NotifyModule(val label: String, val detail: String)
+
+internal data class NotifyJump(val label: String, val uri: String)
+
+internal data class NotifyCard(
+    val title: String,
+    val text: String,
+    val modules: List<NotifyModule>,
+    val jumps: List<NotifyJump>,
+    val cardJump: String?,
+    val copyText: String,
+)
+
+/**
+ * Normalizes a notify-card URI to one [com.gpo.pilipala.navigation.Navigator.openUrl] can open:
+ * `http(s)://`, protocol-relative `//…`, natively routed `bilibili://…`, or a `bilibili://`
+ * wrapper carrying an `http(s)` `url=` query parameter. Returns null for blank, malformed, or
+ * unsupported schemes so they never open broken `https://<scheme>://…` WebView pages.
+ */
+internal fun normalizeNotifyUri(
+    raw: String?,
+    isNativeBiliRoute: (String) -> Boolean = { LinkRouter.route(it) !is Route.Web },
+): String? {
+    val u = raw?.trim().orEmpty()
+    if (u.isEmpty()) return null
+    normalizeHttpOrRelative(u)?.let { return it }
+    if (u.startsWith("bilibili://", ignoreCase = true)) {
+        if (isNativeBiliRoute(u)) return u
+        return extractEmbeddedHttpUrl(u)
+    }
+    return null
+}
+
+private fun normalizeHttpOrRelative(u: String): String? {
+    if (u.startsWith("//")) {
+        return if (u.length > 2 && !u[2].isWhitespace() && u[2] != '/') "https:$u" else null
+    }
+    val scheme = when {
+        u.startsWith("http://", ignoreCase = true) -> "http://"
+        u.startsWith("https://", ignoreCase = true) -> "https://"
+        else -> return null
+    }
+    val rest = u.substring(scheme.length)
+    return if (rest.isNotEmpty() && !rest[0].isWhitespace() && rest[0] != '/') scheme + rest else null
+}
+
+private fun extractEmbeddedHttpUrl(uri: String): String? {
+    val query = uri.substringAfter('?', "").substringBefore('#')
+    if (query.isEmpty()) return null
+    for (pair in query.split('&')) {
+        val eq = pair.indexOf('=')
+        if (eq <= 0 || pair.substring(0, eq) != "url") continue
+        val encoded = pair.substring(eq + 1)
+        val decoded = runCatching {
+            java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8")
+        }.getOrNull()?.trim().orEmpty()
+        normalizeHttpOrRelative(decoded)?.let { return it }
+    }
+    return null
+}
+
+internal fun parseNotifyCard(
+    c: JsonObject?,
+    isNativeBiliRoute: (String) -> Boolean = { LinkRouter.route(it) !is Route.Web },
+): NotifyCard {
+    val title = c.str("title").trim()
+    val (rawText, inlineLink) = stripLinkMarkup(c.str("text"))
+    val text = rawText.trim()
+    val modules = c.arr("modules").objects().mapNotNull { mod ->
+        val label = mod.str("title").trim()
+        val detail = mod.str("detail").trim()
+        if (label.isEmpty() && detail.isEmpty()) null else NotifyModule(label, detail)
+    }
+    val jumps = listOf("", "_2", "_3").mapNotNull { s ->
+        val cfg = c.obj("jump_uri${s}_config")
+        val uri = listOf(
+            cfg.str("web_uri"),
+            cfg.str("all_uri"),
+            c.str("jump_uri$s"),
+            cfg.str("android_uri"),
+        ).firstNotNullOfOrNull { normalizeNotifyUri(it, isNativeBiliRoute) } ?: return@mapNotNull null
+        val label = cfg.str("text").trim()
+            .ifEmpty { c.str("jump_text$s").trim() }
+            .ifEmpty { "查看详情" }
+        NotifyJump(label, uri)
+    }
+    val cardJump = if (jumps.isEmpty()) {
+        listOf(inlineLink, c.str("jump_url")).firstNotNullOfOrNull { normalizeNotifyUri(it, isNativeBiliRoute) }
+    } else {
+        null
+    }
+    val moduleLines = modules.map { mod ->
+        if (mod.label.isNotEmpty() && mod.detail.isNotEmpty()) "${mod.label}：${mod.detail}"
+        else mod.label.ifEmpty { mod.detail }
+    }
+    val copyText = (listOf(title, text) + moduleLines).filter { it.isNotEmpty() }.joinToString("\n")
+    return NotifyCard(title, text, modules, jumps, cardJump, copyText)
 }
 
 // ── Input ───────────────────────────────────────────────────────────────────
