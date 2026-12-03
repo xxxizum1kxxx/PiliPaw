@@ -67,10 +67,15 @@ internal class HoldMenu {
  * the hold is long enough).
  */
 @Composable
-internal fun rememberHoldMenu(onHome: () -> Unit, onSettings: () -> Unit): HoldMenu {
+internal fun rememberHoldMenu(
+    enabled: Boolean = true,
+    onHome: () -> Unit,
+    onSettings: () -> Unit,
+): HoldMenu {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val state = remember { HoldMenu() }
+    val isEnabled by rememberUpdatedState(enabled)
     val home by rememberUpdatedState(onHome)
     val settings by rememberUpdatedState(onSettings)
 
@@ -79,6 +84,7 @@ internal fun rememberHoldMenu(onHome: () -> Unit, onSettings: () -> Unit): HoldM
     state.modifier = Modifier.pointerInput(Unit) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (!isEnabled) return@awaitEachGesture
             state.anchorW = size.width
             state.anchorH = size.height
             // Up, or a drag, before the hold time: not ours (the tap opens the panel).

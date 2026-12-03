@@ -168,10 +168,6 @@ fun HomeScreen() {
                 user = user,
                 hint = headerVm.searchHint,
                 search = search,
-                onAvatar = {
-                    val u = user
-                    if (u != null) nav.push(Route.Member(u.mid, u.face, u.name)) else nav.push(Route.Login)
-                },
                 onSearch = { nav.openSearch(it) },
                 onMessages = { nav.push(if (user != null) Route.Messages else Route.Login) },
             )
@@ -236,7 +232,6 @@ private fun HomeHeader(
     user: UserInfo?,
     hint: String,
     search: PiliSearchState,
-    onAvatar: () -> Unit,
     onSearch: (SearchRequest) -> Unit,
     onMessages: (() -> Unit)?,
 ) {

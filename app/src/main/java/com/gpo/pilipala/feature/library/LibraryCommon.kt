@@ -122,13 +122,23 @@ internal fun LibraryScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
     showBack: Boolean = true,
+    navigationIcon: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.surface,
-        topBar = { PiliLargeTopBar(title = title, subtitle = subtitle, scrollBehavior = scrollBehavior, actions = actions, showBack = showBack) },
+        topBar = {
+            PiliLargeTopBar(
+                title = title,
+                subtitle = subtitle,
+                scrollBehavior = scrollBehavior,
+                actions = actions,
+                showBack = showBack,
+                navigationIcon = navigationIcon,
+            )
+        },
         floatingActionButton = floatingActionButton,
         content = content,
     )
