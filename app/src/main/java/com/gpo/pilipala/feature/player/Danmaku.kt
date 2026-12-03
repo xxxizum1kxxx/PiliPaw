@@ -545,11 +545,7 @@ internal class DanmakuEngine {
         }
 
         // Expire + draw.
-        // B站's 描边: a hairline edge (about 0.5dp outside each glyph; the opaque fill covers
-        // the inner half), so pale danmaku read on bright frames. Dark on dark text, light on
-        // dark text, so a green or blue line never turns into a dark block. No blur and no
-        // thicker stroke: on dense Chinese glyphs either fills the counters.
-        val outline = Stroke(width = with(density) { 1.dp.toPx() }, join = StrokeJoin.Round)
+        val outline = danmakuOutlineStroke(density)
         val platePadX = with(density) { 6.dp.toPx() }
         val platePadY = with(density) { 1.dp.toPx() }
         // Scrolling lines first, fixed (top / bottom) ones over them: where the two meet, the
@@ -594,27 +590,46 @@ internal class DanmakuEngine {
                         alpha = 0.55f,
                     )
                 }
-                val dark = color.luminance() < 0.18f
-                drawText(
-                    textLayoutResult = a.layout,
-                    color = if (dark) Color.White else Color.Black,
-                    topLeft = topLeft,
-                    alpha = if (dark) 0.7f else 0.6f,
-                    drawStyle = outline,
-                )
-                // Opaque over its own outline; the layer applies the opacity to both at once.
-                // Fill must be explicit: a null drawStyle keeps the stroke the outline left on the
-                // layout's paint, and the glyphs come out hollow.
-                drawText(
-                    textLayoutResult = a.layout,
-                    color = color,
-                    topLeft = topLeft,
-                    drawStyle = Fill,
-                )
+                drawDanmakuText(a.layout, color, topLeft, outline)
             }
         }
         lastPos = pos
     }
+}
+
+/**
+ * B站's 描边: a hairline edge (about 0.5dp outside each glyph; the opaque fill covers
+ * the inner half), so pale danmaku read on bright frames. No blur and no thicker stroke:
+ * on dense Chinese glyphs either fills the counters.
+ */
+internal fun danmakuOutlineStroke(density: Density): Stroke =
+    Stroke(width = with(density) { 1.dp.toPx() }, join = StrokeJoin.Round)
+
+/**
+ * Draws one danmaku line with luminance-adaptive hairline outline and explicit [Fill].
+ * Fill must be explicit: a null drawStyle keeps the stroke the outline left on the
+ * layout's paint, and the glyphs come out hollow.
+ */
+internal fun DrawScope.drawDanmakuText(
+    layout: TextLayoutResult,
+    color: Color,
+    topLeft: Offset,
+    outline: Stroke,
+) {
+    val dark = color.luminance() < 0.18f
+    drawText(
+        textLayoutResult = layout,
+        color = if (dark) Color.White else Color.Black,
+        topLeft = topLeft,
+        alpha = if (dark) 0.7f else 0.6f,
+        drawStyle = outline,
+    )
+    drawText(
+        textLayoutResult = layout,
+        color = color,
+        topLeft = topLeft,
+        drawStyle = Fill,
+    )
 }
 
 /**

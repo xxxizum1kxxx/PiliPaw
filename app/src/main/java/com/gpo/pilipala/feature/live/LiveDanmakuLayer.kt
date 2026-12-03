@@ -15,18 +15,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gpo.pilipala.core.settings.AppSettings
+import com.gpo.pilipala.feature.player.danmakuOutlineStroke
+import com.gpo.pilipala.feature.player.drawDanmakuText
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.isActive
@@ -154,25 +155,32 @@ private class LiveDanmakuEngine {
             active += a
         }
 
-        val outline = Stroke(width = 1.6.dp.toPx(), join = StrokeJoin.Round)
-        val iter = active.iterator()
-        while (iter.hasNext()) {
-            val a = iter.next()
-            val elapsed = now - a.spawnMs
-            val dur = if (a.kind == 0) scrollDur else fixedDur
-            if (elapsed > dur) {
-                iter.remove()
-                continue
+        val outline = danmakuOutlineStroke(this)
+        // Scrolling lines first, fixed (top / bottom) ones over them so still lines stay readable.
+        for (pass in 0..1) {
+            val iter = active.iterator()
+            while (iter.hasNext()) {
+                val a = iter.next()
+                if ((a.kind == 0) != (pass == 0)) continue
+                val elapsed = now - a.spawnMs
+                val dur = if (a.kind == 0) scrollDur else fixedDur
+                if (elapsed > dur) {
+                    iter.remove()
+                    continue
+                }
+                val x = if (a.kind == 0) w - (w + a.width) * elapsed.toFloat() / dur else (w - a.width) / 2f
+                val y = when (a.kind) {
+                    2 -> h - (a.lane + 1) * lineH - 8.dp.toPx()
+                    else -> a.lane * lineH + (lineH - a.layout.size.height) / 2f
+                }
+                if (x > w || x + a.width < 0f) continue
+                drawDanmakuText(
+                    layout = a.layout,
+                    color = Color(a.color or 0xFF000000.toInt()),
+                    topLeft = Offset(x, y),
+                    outline = outline,
+                )
             }
-            val x = if (a.kind == 0) w - (w + a.width) * elapsed.toFloat() / dur else (w - a.width) / 2f
-            val y = when (a.kind) {
-                2 -> h - (a.lane + 1) * lineH - 8.dp.toPx()
-                else -> a.lane * lineH + (lineH - a.layout.size.height) / 2f
-            }
-            if (x > w || x + a.width < 0f) continue
-            val topLeft = Offset(x, y)
-            drawText(a.layout, color = Color.Black, topLeft = topLeft, alpha = cfg.opacity * 0.7f, drawStyle = outline)
-            drawText(a.layout, color = Color(a.color or 0xFF000000.toInt()), topLeft = topLeft, alpha = cfg.opacity)
         }
     }
 }
@@ -201,7 +209,7 @@ internal fun LiveDanmakuLayer(
 
     val engine = remember { LiveDanmakuEngine() }
     val measurer = rememberTextMeasurer(cacheSize = 64)
-    val base = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium)
+    val base = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
     val frame = remember { mutableLongStateOf(0L) }
 
     val wake = remember { Channel<Unit>(Channel.CONFLATED) }
@@ -223,7 +231,16 @@ internal fun LiveDanmakuLayer(
         }
     }
     if (!enabled) return
-    Canvas(modifier.fillMaxSize().clipToBounds()) {
+    // Opacity goes on the whole layer, not on each draw, matching DanmakuLayer.
+    Canvas(
+        modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .graphicsLayer {
+                alpha = cfg.opacity
+                compositingStrategy = CompositingStrategy.Offscreen
+            },
+    ) {
         engine.draw(this, frame.longValue, cfg, measurer, base)
     }
 }
