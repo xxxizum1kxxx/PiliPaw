@@ -28,17 +28,16 @@ import com.gpo.pilipala.ui.components.NetImage
 import com.gpo.yoin.symbols.YoinSymbols
 
 /**
- * The avatar button at Home's top left (and at the top of the side rail): tapping once
- * springs open a horizontal liquid capsule from the avatar covering the search bar, revealing
- * the theme mode cycle button, settings button, and collapse chevron. Tapping the avatar
- * enters 我的, tapping theme cycles 自动 / 浅色 / 深色 in place, tapping 设置 opens 设置, and
- * tapping the collapse button, outside the capsule, or Back collapses it.
+ * The avatar button at the top of the side rail: tapping once springs open the avatar menu pill
+ * ([AvatarMenuPopup]) over the content, holding the theme cycle, 设置 and a collapse chevron.
+ * Tapping the avatar enters 我的, theme cycles 自动 / 浅色 / 深色 in place, 设置 opens 设置, and
+ * the chevron, a tap outside or Back folds it. (Home's phone header hosts the same pill in its
+ * own row, squeezing the search bar: see HomeHeader.)
  */
 @Composable
 fun SourceDots(
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
-    menuWidth: Dp? = null,
     single: (@Composable (onClick: () -> Unit) -> Unit)? = null,
 ) {
     val nav = LocalNavigator.current
@@ -65,12 +64,11 @@ fun SourceDots(
                 BilibiliAvatar(size)
             }
         }
-        AvatarCapsuleMenu(
+        AvatarMenuPopup(
             expanded = expanded,
             dismissInstant = dismissInstant,
             size = size,
             slotSize = slotSize,
-            menuWidth = menuWidth,
             onAvatar = {
                 haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                 dismissInstant = true

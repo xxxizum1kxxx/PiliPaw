@@ -1,7 +1,6 @@
 package com.gpo.pilipala.feature.sources
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AvatarCapsuleMenuTest {
@@ -24,45 +23,29 @@ class AvatarCapsuleMenuTest {
     }
 
     @Test
-    fun themeModeShortLabelsMatchModes() {
-        assertEquals("自动", themeModeShortLabel(0))
-        assertEquals("浅色", themeModeShortLabel(1))
-        assertEquals("深色", themeModeShortLabel(2))
-        assertEquals("自动", themeModeShortLabel(-5))
+    fun openWidthLeavesRoomForRoundSearchAndMessages() {
+        // Header inner width = screen width − 16dp (8dp sides): menu = W − 140dp.
+        assertEquals(253f, avatarMenuOpenWidth(393f - 16f), 1e-4f)
+        assertEquals(220f, avatarMenuOpenWidth(360f - 16f), 1e-4f)
+        // Search ends exactly at 56dp: inner − menu − 8 gap − 4 gap − 56 messages slot.
+        val inner = 393f - 16f
+        assertEquals(56f, inner - avatarMenuOpenWidth(inner) - 8f - 4f - 56f, 1e-4f)
     }
 
     @Test
-    fun liquidCapScaleIsOneAtRestAndClampsBothDirections() {
-        assertEquals(1f, liquidCapScale(0f), 1e-4f)
-        assertTrue(liquidCapScale(850f) > 1f)
-        assertTrue(liquidCapScale(-850f) < 1f)
-        assertEquals(1.60f, liquidCapScale(10_000f), 1e-4f)
-        assertEquals(0.68f, liquidCapScale(-10_000f), 1e-4f)
+    fun openWidthNeverNarrowerThanTheAvatarAlone() {
+        assertEquals(56f, avatarMenuOpenWidth(100f), 1e-4f)
+        assertEquals(56f, avatarMenuOpenWidth(0f), 1e-4f)
     }
 
     @Test
-    fun computeLiquidCapsuleMetricsAtRestClosedAndOpen() {
-        val closed = computeLiquidCapsuleMetrics(progress = 0f, edgeVelocityDpPerS = 0f)
-        assertEquals(56f, closed.totalWidthDp, 1e-4f)
-        assertEquals(28f, closed.capRadiusXDp, 1e-4f)
-        assertEquals(28f, closed.capCenterOffsetFromAnchorDp, 1e-4f)
-
-        val open = computeLiquidCapsuleMetrics(progress = 1f, edgeVelocityDpPerS = 0f, maxWidthDp = 317f)
-        assertEquals(317f, open.totalWidthDp, 1e-4f)
-        assertEquals(28f, open.capRadiusXDp, 1e-4f)
-        assertEquals(289f, open.capCenterOffsetFromAnchorDp, 1e-4f)
-    }
-
-    @Test
-    fun computeLiquidCapsuleMetricsStretchesOnFastOpenAndNeverShrinksBelowAnchor() {
-        val fastOpen = computeLiquidCapsuleMetrics(progress = 0.4f, edgeVelocityDpPerS = 1700f, maxWidthDp = 317f)
-        val restMid = computeLiquidCapsuleMetrics(progress = 0.4f, edgeVelocityDpPerS = 0f, maxWidthDp = 317f)
-        assertTrue(fastOpen.capRadiusXDp > restMid.capRadiusXDp)
-        assertTrue(fastOpen.totalWidthDp > restMid.totalWidthDp)
-
-        // Even with maximum negative velocity near progress = 0, total width stays >= minWidthDp (56dp).
-        val collapsedSquash = computeLiquidCapsuleMetrics(progress = -0.1f, edgeVelocityDpPerS = -5000f)
-        assertEquals(56f, collapsedSquash.totalWidthDp, 1e-4f)
-        assertEquals(28f, collapsedSquash.capCenterOffsetFromAnchorDp, 1e-4f)
+    fun actionAlphaFollowsSpringProgressAndClamps() {
+        assertEquals(0f, avatarMenuActionAlpha(0f, start = 0.2f, span = 0.5f), 1e-4f)
+        assertEquals(0f, avatarMenuActionAlpha(0.2f, start = 0.2f, span = 0.5f), 1e-4f)
+        assertEquals(0.5f, avatarMenuActionAlpha(0.45f, start = 0.2f, span = 0.5f), 1e-4f)
+        assertEquals(1f, avatarMenuActionAlpha(1f, start = 0.2f, span = 0.5f), 1e-4f)
+        // A spring overshoot past 1 or a rebound below 0 stays clamped.
+        assertEquals(1f, avatarMenuActionAlpha(1.02f, start = 0.2f, span = 0.5f), 1e-4f)
+        assertEquals(0f, avatarMenuActionAlpha(-0.02f, start = 0.2f, span = 0.5f), 1e-4f)
     }
 }

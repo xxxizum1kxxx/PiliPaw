@@ -235,12 +235,17 @@ internal fun PiliSearchBar(
     onSubmit: (SearchRequest) -> Unit,
     modifier: Modifier = Modifier,
     clearOnSubmit: Boolean = false,
+    /**
+     * 0 = the full folded bar, 1 = squeezed into a 56dp round search button (Home's avatar menu
+     * open). Read in the draw phase only; ignored once the bar is open, so the page's field is whole.
+     */
+    compact: () -> Float = { 0f },
 ) {
     val vm = viewModel(key = "pili_search") { SearchViewModel() }
     val colors = SearchBarDefaults.containedColors(state.bar)
     val submit = rememberSearchSubmit(state, hint, onSubmit, clearOnSubmit)
     val inputField: @Composable () -> Unit = {
-        SearchInputField(state = state, hint = hint, onSearch = submit)
+        SearchInputField(state = state, hint = hint, onSearch = submit, compact = compact)
     }
     SearchBar(
         state = state.bar,
@@ -384,7 +389,12 @@ private fun rememberSearchSubmit(
 }
 
 @Composable
-private fun SearchInputField(state: PiliSearchState, hint: String, onSearch: (String) -> Unit) {
+private fun SearchInputField(
+    state: PiliSearchState,
+    hint: String,
+    onSearch: (String) -> Unit,
+    compact: () -> Float = { 0f },
+) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val scheme = MaterialTheme.colorScheme
@@ -392,6 +402,8 @@ private fun SearchInputField(state: PiliSearchState, hint: String, onSearch: (St
     val enter = YoinMotion.defaultEffectsSpec<Float>()
     val exit = YoinMotion.fastEffectsSpec<Float>()
     val scaleEnter = YoinMotion.fastSpatialSpec<Float>()
+    // Squeezed into a round button: the hint fades and the 48dp-slot leading icon slides 4dp to the circle's centre.
+    val squeeze = { if (open) 0f else compact().coerceIn(0f, 1f) }
     // Full width up to a reading width, centred: the expanded field on a tablet lines up with the content.
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         SearchBarDefaults.InputField(
@@ -407,6 +419,7 @@ private fun SearchInputField(state: PiliSearchState, hint: String, onSearch: (St
                 AnimatedContent(
                     targetState = hint.ifBlank { "搜索" },
                     transitionSpec = { fadeIn(enter) togetherWith fadeOut(exit) },
+                    modifier = Modifier.graphicsLayer { alpha = (1f - squeeze() * 2.2f).coerceIn(0f, 1f) },
                     label = "searchHint",
                 ) { text ->
                     Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -420,6 +433,7 @@ private fun SearchInputField(state: PiliSearchState, hint: String, onSearch: (St
                             (fadeOut(exit) + scaleOut(scaleEnter, targetScale = 0.6f))
                     },
                     contentAlignment = Alignment.Center,
+                    modifier = Modifier.graphicsLayer { translationX = 4.dp.toPx() * squeeze() },
                     label = "searchLeading",
                 ) { isOpen ->
                     if (isOpen) {
