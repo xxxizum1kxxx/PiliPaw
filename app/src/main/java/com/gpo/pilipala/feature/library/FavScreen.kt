@@ -152,18 +152,19 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
     LibraryScaffold(
         title = if (vm.isOwner) "我的收藏" else "收藏",
         showBack = !asTab,
-        navigationIcon = if (showMineShortcut) {
-            {
+        actions = {
+            if (showMineShortcut) {
                 IconButton(
-                    onClick = { nav.push(Route.MyHome) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        nav.push(Route.MyHome)
+                    },
                     shapes = IconButtonDefaults.shapes(),
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.padding(end = 4.dp).size(48.dp),
                 ) {
                     BilibiliAvatar(32.dp)
                 }
             }
-        } else {
-            null
         },
         floatingActionButton = {
             if (vm.isOwner && BiliClient.isLoggedIn) {
