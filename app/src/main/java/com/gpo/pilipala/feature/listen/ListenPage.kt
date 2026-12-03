@@ -374,12 +374,17 @@ internal fun ListenPage(source: ListenSource, flight: ListenFlight? = null, swip
                         onExpandLyrics = { expanded = !expanded },
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    val actionsCount = 1 + (if (hasQueue) 1 else 0) + (if (source.hasComments) 1 else 0)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = if (actionsCount == 1) Arrangement.Center else Arrangement.SpaceBetween,
+                    ) {
                         if (hasQueue) {
-                            QuietAction(YoinSymbols.Playlist, "播放列表") { sheet = ListenSheet.Queue }
+                            QuietAction(YoinSymbols.Playlist, "播放列表", Modifier.weight(1f, fill = false)) { sheet = ListenSheet.Queue }
                         }
+                        QuietAction(YoinSymbols.Search, "匹配歌词", Modifier.weight(1f, fill = false)) { sheet = ListenSheet.Search }
                         if (source.hasComments) {
-                            QuietAction(YoinSymbols.Comment, source.commentsLabel) { sheet = ListenSheet.Comments }
+                            QuietAction(YoinSymbols.Comment, source.commentsLabel, Modifier.weight(1f, fill = false)) { sheet = ListenSheet.Comments }
                         }
                     }
                 }
@@ -817,11 +822,15 @@ private fun ImmersiveLyrics(
 }
 
 @Composable
-private fun QuietAction(icon: ImageVector, label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick, modifier = Modifier.height(48.dp)) {
+private fun QuietAction(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 8.dp),
+        modifier = modifier.height(48.dp),
+    ) {
         Icon(icon, null, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.width(6.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
