@@ -66,17 +66,13 @@ fun PiliLargeTopBar(
     subtitle: String? = null,
     onBack: (() -> Unit)? = null,
     showBack: Boolean = true,
-    navigationIcon: (@Composable () -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     LargeFlexibleTopAppBar(
         title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         subtitle = subtitle?.let { { Text(it, maxLines = 1) } },
         modifier = modifier,
-        navigationIcon = {
-            if (navigationIcon != null) navigationIcon()
-            else if (showBack) BackButton(onBack)
-        },
+        navigationIcon = { if (showBack) BackButton(onBack) },
         actions = actions,
         scrollBehavior = scrollBehavior,
         colors = TopAppBarDefaults.topAppBarColors(

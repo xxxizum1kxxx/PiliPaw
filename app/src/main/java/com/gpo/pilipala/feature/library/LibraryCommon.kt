@@ -44,6 +44,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -114,7 +116,8 @@ internal val LibCoverShape = ContinuousRoundedCornerShape(12.dp)
 /** Min cell width for row-card grids: 1 column on phones, 2 on tablet portrait, 3 on landscape. */
 internal val RowGridMinCell = 380.dp
 
-/** Large collapsing bar + Scaffold wired for nested scroll. */
+/** Large collapsing bar + Scaffold wired for nested scroll (single-row bar when [showBack] is false). */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LibraryScaffold(
     title: String,
@@ -122,22 +125,44 @@ internal fun LibraryScaffold(
     actions: @Composable RowScope.() -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
     showBack: Boolean = true,
-    navigationIcon: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scrollBehavior = if (showBack) {
+        TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    } else {
+        TopAppBarDefaults.pinnedScrollBehavior()
+    }
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.surface,
         topBar = {
-            PiliLargeTopBar(
-                title = title,
-                subtitle = subtitle,
-                scrollBehavior = scrollBehavior,
-                actions = actions,
-                showBack = showBack,
-                navigationIcon = navigationIcon,
-            )
+            if (showBack) {
+                PiliLargeTopBar(
+                    title = title,
+                    subtitle = subtitle,
+                    scrollBehavior = scrollBehavior,
+                    actions = actions,
+                    showBack = true,
+                )
+            } else {
+                TopAppBar(
+                    title = {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    actions = actions,
+                    scrollBehavior = scrollBehavior,
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        scrolledContainerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            }
         },
         floatingActionButton = floatingActionButton,
         content = content,
