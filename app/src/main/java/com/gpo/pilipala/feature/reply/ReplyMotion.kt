@@ -213,16 +213,20 @@ internal class AnchorMark(
 
     /** Comes in on the effects spring, holds briefly while the comment is read, then leaves on the slow one. */
     suspend fun play() = coroutineScope {
-        val flow = launch {
-            val start = withFrameNanos { it }
-            while (true) {
-                withFrameNanos { phase = ((it - start) / 1_000_000f / AnchorWavePeriodMs) % 1f }
+        val flow = if (full) {
+            launch {
+                val start = withFrameNanos { it }
+                while (true) {
+                    withFrameNanos { phase = ((it - start) / 1_000_000f / AnchorWavePeriodMs) % 1f }
+                }
             }
+        } else {
+            null
         }
         show()
         delay(AnchorHoldMs)
         hide()
-        flow.cancel()
+        flow?.cancel()
     }
 
     suspend fun show() {
@@ -268,7 +272,7 @@ internal fun Modifier.anchorWash(mark: AnchorMark?): Modifier {
 internal fun Modifier.anchorCrown(mark: AnchorMark?): Modifier {
     if (mark == null || !mark.full) return this
     return graphicsLayer {
-        val p = mark.presence.value
+        val p = mark.presence.value.coerceIn(0f, 1f)
         if (p > 0f) {
             clip = true
             shape = MorphShape(AnchorCrownMorph, p)
@@ -286,7 +290,7 @@ internal fun Modifier.anchorWave(mark: AnchorMark?): Modifier {
     val ink = MaterialTheme.colorScheme.primary
     val path = remember { Path() }
     return drawBehind {
-        val a = mark.presence.value
+        val a = mark.presence.value.coerceIn(0f, 1f)
         if (a <= 0f) return@drawBehind
         val stroke = 1.5.dp.toPx()
         val length = size.width

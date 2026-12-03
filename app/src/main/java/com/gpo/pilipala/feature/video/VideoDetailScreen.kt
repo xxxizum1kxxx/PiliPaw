@@ -353,7 +353,7 @@ private fun VideoDetailContent(vm: VideoDetailViewModel, route: Route.Video) {
     // Not for a portrait video: the immersive pager opens its own comments, and a classic list
     // composed on the way out would take the anchor and play its mark unseen.
     val anchorAid = vm.detail?.aid ?: 0L
-    LaunchedEffect(anchorAid, immersiveOn) {
+    LaunchedEffect(anchorAid) {
         if (anchorAid > 0 && !immersiveOn && ReplyAnchors.has(anchorAid, 1)) compactPagerState.animateScrollToPage(1)
     }
 
@@ -902,7 +902,15 @@ private fun VideoActions(
 
 @Composable
 private fun CommentsPane(vm: VideoDetailViewModel, pad: PaddingValues, onSeek: (Long) -> Unit) {
-    val aid = vm.detail?.aid ?: 0L
+    // A portrait video is on its way into the immersive pager (held until settled, or fading out):
+    // do not mount a classic ReplyList for it — in two-pane it is on screen and would take the
+    // anchor and play its one-time mark unseen before the pager's own comments appear. Once mounted
+    // (classic, or after 缩小), keep the aid across a fade-out into the pager so it does not flash
+    // back to a loading indicator.
+    val mounted = remember { longArrayOf(0L) }
+    val rawAid = vm.detail?.aid ?: 0L
+    if (rawAid == 0L || vm.immersive != true) mounted[0] = rawAid
+    val aid = mounted[0]
     val effects = YoinMotion.defaultEffectsSpec<Float>()
     AnimatedContent(aid, transitionSpec = { fadeIn(effects) togetherWith fadeOut(effects) }, label = "comments") { id ->
         if (id == 0L) {
