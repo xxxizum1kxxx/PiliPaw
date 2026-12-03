@@ -160,7 +160,7 @@ fun HomeScreen() {
     }
 
     // The phone header's avatar menu (the pill that squeezes the search bar to a round button).
-    var avatarMenuOpen by remember { mutableStateOf(false) }
+    var avatarMenuOpen by rememberSaveable { mutableStateOf(false) }
     var headerBounds by remember { mutableStateOf(Rect.Zero) }
     var columnOrigin by remember { mutableStateOf(Offset.Zero) }
     // Registered as it opens, so it outranks the shell's back; the open search page keeps its own.
@@ -297,20 +297,12 @@ private fun HomeHeader(
                 progress = progress,
                 width = lerp(AvatarMenuHeight, openWidth, p),
                 openWidth = openWidth,
-                onSettings = {
-                    onMenuOpenChange(false)
-                    nav.push(Route.Settings)
-                },
+                onSettings = { nav.push(Route.Settings) },
                 onCollapse = { onMenuOpenChange(false) },
             ) {
                 HeaderAvatar(user) {
                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    if (menuOpen) {
-                        onMenuOpenChange(false)
-                        nav.push(Route.MyHome)
-                    } else {
-                        onMenuOpenChange(true)
-                    }
+                    if (menuOpen) nav.push(Route.MyHome) else onMenuOpenChange(true)
                 }
             }
             Spacer(Modifier.width(lerp(4.dp, 8.dp, p)))
