@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private const val TAG = "HomeFeed"
+private const val RcmdMaxRetained = 200
 
 internal fun VideoItem.feedKey(): Any = when {
     bvid.isNotEmpty() -> bvid
@@ -44,12 +45,19 @@ internal class HomeHeaderViewModel : ViewModel() {
 /** 推荐: web feed by default, the app feed when the setting asks for it. */
 internal class RcmdViewModel : ViewModel() {
     private var freshIdx = 0
-    private var appIdx = 0L
+    private var tailAppIdx = 0L
 
     /** App-feed cards keep what "不感兴趣" needs; web cards are only hidden locally. */
     private val appRefs = java.util.concurrent.ConcurrentHashMap<Any, AppFeedRef>() // filled off the main thread
 
-    val feed = FeedPager(viewModelScope, key = { it.feedKey() }) { cursor -> loadBili(cursor == null) }
+    val feed = FeedPager(
+        viewModelScope,
+        key = { it.feedKey() },
+        prependLoader = { loadBili(reset = false, pull = true) },
+    ) { cursor ->
+        val reset = cursor == null
+        loadBili(reset = reset, pull = reset)
+    }
 
     init {
         feed.refresh()
@@ -75,6 +83,14 @@ internal class RcmdViewModel : ViewModel() {
         }
     }
 
+    fun refreshUser() {
+        feed.refresh(
+            prepend = RcmdKeepOnRefresh.value,
+            maxItems = RcmdMaxRetained,
+            onRetainedKeys = { kept -> appRefs.keys.retainAll(kept) },
+        )
+    }
+
     fun appRef(item: VideoItem): AppFeedRef? = appRefs[item.feedKey()]
 
     fun remove(item: VideoItem) {
@@ -82,11 +98,11 @@ internal class RcmdViewModel : ViewModel() {
         feed.removeWhere { it.feedKey() == key }
     }
 
-    private suspend fun loadBili(first: Boolean): Page<VideoItem> {
+    private suspend fun loadBili(reset: Boolean, pull: Boolean): Page<VideoItem> {
         BiliClient.ensureBuvid()
-        if (first) {
+        if (reset) {
             freshIdx = 0
-            appIdx = 0
+            tailAppIdx = 0
             appRefs.clear()
         }
         val wantApp = AppSettings.rcmdSource.value == "app"
@@ -94,10 +110,11 @@ internal class RcmdViewModel : ViewModel() {
         // one first; without it the cookie-personalised web feed is better.
         val accessKey = if (wantApp) AppAuth.ensure() else ""
         val useApp = wantApp && (accessKey.isNotEmpty() || !BiliClient.isLoggedIn)
+        val reqAppIdx = if (pull) 0L else tailAppIdx
         val list = if (useApp) {
             try {
-                val page = HomeApi.rcmdApp(appIdx, pull = first, accessKey = accessKey)
-                appIdx = page.nextIdx
+                val page = HomeApi.rcmdApp(reqAppIdx, pull = pull, accessKey = accessKey)
+                if (reset || !pull) tailAppIdx = page.nextIdx
                 page.items.zip(page.refs).forEach { (item, ref) -> appRefs[item.feedKey()] = ref }
                 Log.i(TAG, "rcmd app page: ${page.items.size} items, key=${accessKey.isNotEmpty()}")
                 page.items
