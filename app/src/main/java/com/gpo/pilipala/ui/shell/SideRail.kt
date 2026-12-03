@@ -272,7 +272,7 @@ internal fun SideRailHost(transitions: PageTransitions, navigator: Navigator) {
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Box(Modifier.solid("avatar")) {
-                            CompositionLocalProvider(com.gpo.pilipala.feature.sources.LocalAvatarFanEnd provides (position.targetValue > 0.5f)) {
+                            CompositionLocalProvider(com.gpo.pilipala.feature.sources.LocalAvatarMenuEnd provides (position.targetValue > 0.5f)) {
                                 com.gpo.pilipala.feature.home.HomeAvatarButton()
                             }
                         }

@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +46,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gpo.pilipala.core.account.Account
@@ -235,13 +240,24 @@ private fun HomeHeader(
     onSearch: (SearchRequest) -> Unit,
     onMessages: (() -> Unit)?,
 ) {
+    var avatarLeft by remember { mutableFloatStateOf(Float.NaN) }
+    var searchRight by remember { mutableFloatStateOf(Float.NaN) }
+    val density = LocalDensity.current
+    val menuWidth = remember(avatarLeft, searchRight, density) {
+        if (avatarLeft.isNaN() || searchRight.isNaN() || searchRight <= avatarLeft) null
+        else with(density) { (searchRight - avatarLeft).toDp() } + 4.dp
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        HomeAvatarButton(user)
+        HomeAvatarButton(
+            user = user,
+            menuWidth = menuWidth,
+            modifier = Modifier.onGloballyPositioned { avatarLeft = it.boundsInWindow().left },
+        )
         Spacer(Modifier.width(8.dp))
         Box(Modifier.weight(1f).splashReveal(), contentAlignment = Alignment.Center) {
             // The native search: it opens full screen over the shell, the bottom bar included.
@@ -249,7 +265,10 @@ private fun HomeHeader(
                 state = search,
                 hint = hint,
                 onSubmit = onSearch,
-                modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(),
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { searchRight = it.boundsInWindow().right },
                 // Back on the home page the bar shows the suggested word again.
                 clearOnSubmit = true,
             )
@@ -275,8 +294,14 @@ private fun HomeHeader(
  * dots, or Bilibili's own avatar alone, which the launch animation lands in.
  */
 @Composable
-internal fun HomeAvatarButton(user: UserInfo? = Account.user.collectAsState().value) {
+internal fun HomeAvatarButton(
+    user: UserInfo? = Account.user.collectAsState().value,
+    menuWidth: Dp? = null,
+    modifier: Modifier = Modifier,
+) {
     com.gpo.pilipala.feature.sources.SourceDots(
+        modifier = modifier,
+        menuWidth = menuWidth,
         single = { open -> HeaderAvatar(user, open) },
     )
 }
