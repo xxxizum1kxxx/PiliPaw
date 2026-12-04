@@ -97,7 +97,7 @@ private val MinLevelSpan = 220.dp
 private val MaxLevelSpan = 320.dp
 private val LockCornerPlate = Color.Black.copy(alpha = 0.5f)
 
-internal const val SeekBaseMsPerDp = 110f
+internal const val SeekBaseMsPerDp = 220f
 internal const val SeekMinMsPerDp = 35f
 internal const val SeekOriginDeadzoneDp = 5f
 internal const val SeekCaptureDp = 6f

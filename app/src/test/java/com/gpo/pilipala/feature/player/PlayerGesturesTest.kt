@@ -96,9 +96,9 @@ class PlayerGesturesTest {
         val justPast = computeSeekDeltaMs(5.1f * density, widthPx, density, longDuration)
         assertTrue("Expected smooth transition past deadzone, got $justPast", justPast in 1L..30L)
 
-        // 100dp past deadzone (105dp total) on long video -> 100 * 110ms = 11_000ms.
-        assertEquals(11_000L, computeSeekDeltaMs(105f * density, widthPx, density, longDuration))
-        assertEquals(-11_000L, computeSeekDeltaMs(-105f * density, widthPx, density, longDuration))
+        // 100dp past deadzone (105dp total) on long video -> 100 * 220ms = 22_000ms.
+        assertEquals(22_000L, computeSeekDeltaMs(105f * density, widthPx, density, longDuration))
+        assertEquals(-22_000L, computeSeekDeltaMs(-105f * density, widthPx, density, longDuration))
 
         // Short video (30s) on 400dp width: (30_000 * 0.65) / 400 = 48.75 ms/dp (< 110).
         val shortDelta = computeSeekDeltaMs(105f * density, widthPx, density, durationMs = 30_000L)
