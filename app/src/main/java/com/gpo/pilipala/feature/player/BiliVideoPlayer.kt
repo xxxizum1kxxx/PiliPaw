@@ -288,7 +288,7 @@ fun BiliVideoPlayer(
     }
 
     KeepScreenOnEffect(ctrl.isPlaying)
-    DisposableEffect(activity) { onDispose { BrightnessControl.reset(activity) } }
+    SystemBrightnessSyncEffect(activity)
 
     // ── PiP: force fullscreen layout while in the PiP window; auto-enter if enabled.
     var wasInPip by remember { mutableStateOf(inPip) }
@@ -930,6 +930,7 @@ fun BiliVideoPlayer(
                                         ui = ui,
                                         activity = activity,
                                         fullscreen = fullscreen,
+                                        turned = turned,
                                         minimal = !full,
                                         onDoubleTap = onDoubleTap,
                                         onSwipeExit = actions.onBack,

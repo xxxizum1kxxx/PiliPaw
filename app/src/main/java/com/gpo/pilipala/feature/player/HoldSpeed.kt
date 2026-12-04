@@ -86,21 +86,26 @@ internal sealed interface Press {
     /** Taken by someone else (a scrolling parent) or cancelled. */
     data object Gone : Press
 
+    /** Swiped along an unsupported axis (unconsumed, but release should not trigger tap). */
+    data object IgnoredSwipe : Press
+
     /** Moved past the touch slop: a drag starts from [change] with [overSlop] already travelled. */
     class Moved(val change: PointerInputChange, val overSlop: Offset) : Press
 }
 
 /**
- * Follows [pointer] until it lifts, is taken, or moves past [slop]. [drags] false never
- * reports a move (a locked player). [horizontalOnly] (the minimal chrome inside a vertical
- * pager): only a sideways move is a drag, a vertical one belongs to the pager. A move that
- * reaches the slop is consumed here, which cancels the tap detector's tap.
+ * Follows [pointer] until it lifts, is taken, or moves past [slop] along an allowed axis.
+ * - Both false (locked player): never consumes moves.
+ * - Horizontal only (minimal chrome inside vertical pager): vertical moves return [Press.Gone]
+ *   unconsumed so the pager scrolls.
+ * - Vertical only (live / unseekable video): horizontal moves return [Press.IgnoredSwipe]
+ *   unconsumed so the caller can swallow the eventual release without triggering a tap.
  */
 internal suspend fun AwaitPointerEventScope.awaitPress(
     pointer: PointerId,
     slop: Float,
-    drags: Boolean,
-    horizontalOnly: Boolean,
+    allowHorizontal: Boolean,
+    allowVertical: Boolean,
 ): Press {
     var total = Offset.Zero
     while (true) {
@@ -109,18 +114,29 @@ internal suspend fun AwaitPointerEventScope.awaitPress(
         if (c.changedToUpIgnoreConsumed()) return if (c.isConsumed) Press.Gone else Press.Released
         if (c.isConsumed) return Press.Gone
         total += c.positionChangeIgnoreConsumed()
-        if (drags) {
-            if (horizontalOnly) {
+        when {
+            allowHorizontal && allowVertical -> {
+                val d = total.getDistance()
+                if (d > slop) {
+                    c.consume()
+                    return Press.Moved(c, total * ((d - slop) / d))
+                }
+            }
+            allowHorizontal && !allowVertical -> {
                 if (abs(total.x) > slop) {
                     c.consume()
                     return Press.Moved(c, Offset(total.x - sign(total.x) * slop, 0f))
                 }
                 if (abs(total.y) > slop) return Press.Gone
-            } else {
+            }
+            !allowHorizontal && allowVertical -> {
                 val d = total.getDistance()
                 if (d > slop) {
-                    c.consume()
-                    return Press.Moved(c, total * ((d - slop) / d))
+                    if (abs(total.y) > abs(total.x)) {
+                        c.consume()
+                        return Press.Moved(c, total * ((d - slop) / d))
+                    }
+                    return Press.IgnoredSwipe
                 }
             }
         }
