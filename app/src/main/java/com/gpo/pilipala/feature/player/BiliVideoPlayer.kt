@@ -398,6 +398,7 @@ fun BiliVideoPlayer(
     val turning by remember { derivedStateOf { turnAngle.value != 0f } }
     val full = chrome == PlayerChrome.Full
     val cardFrame = fullscreen && full
+    val swipeEnter = remember { SwipeEnterState() }
     // Fullscreen predictive back (FullscreenBack.kt): the picture follows the finger home,
     // then lands in its inline slot; the landing scales a TextureView too.
     val back = remember { FullscreenBackState() }
@@ -407,10 +408,11 @@ fun BiliVideoPlayer(
     val enterSeen = remember { booleanArrayOf(fullscreen) }
     if (enterSeen[0] != fullscreen) {
         enterSeen[0] = fullscreen
+        val releaseScale = if (fullscreen) swipeEnter.consumeReleaseScale() else 1f
         val sameWindow = !windowPortrait || portraitVideo
         if (fullscreen && full && !inPip && !ctrl.pipForcedFullscreen && !back.busy && sameWindow) {
             val root = LocalView.current.rootView
-            back.beginEnter(IntSize(root.width, root.height), ctrl.videoAspect)
+            back.beginEnter(IntSize(root.width, root.height), ctrl.videoAspect, initialScale = releaseScale)
         }
     }
     val landing by remember { derivedStateOf { back.landing } }
@@ -431,7 +433,7 @@ fun BiliVideoPlayer(
     // picture draws through a TextureView.
     var pipOnTexture by remember { mutableStateOf(false) }
     if ((inPip || ctrl.pipForcedFullscreen) && !pipOnTexture) pipOnTexture = true
-    val surfaceType = if (ctrl.handedOver || turned || turning || cardFrame || landing || landedOnTexture || pipOnTexture || pictureFit != PictureFit.Fit) SURFACE_TYPE_TEXTURE_VIEW else SURFACE_TYPE_SURFACE_VIEW
+    val surfaceType = if (ctrl.handedOver || (full && !inPip) || turned || turning || cardFrame || landing || landedOnTexture || pipOnTexture || pictureFit != PictureFit.Fit) SURFACE_TYPE_TEXTURE_VIEW else SURFACE_TYPE_SURFACE_VIEW
     val view = LocalView.current
     val windowSize = remember(view) { { IntSize(view.rootView.width, view.rootView.height) } }
     // Entering or leaving PiP resizes the window, which rebuilds the video view (the key below),
@@ -623,7 +625,7 @@ fun BiliVideoPlayer(
         label = "chromeReveal",
     )
     val reveal: () -> Float = remember(revealState) { { revealState.value } }
-    val hairline: () -> Float = remember(revealState) { { 1f - revealState.value.coerceIn(0f, 1f) } }
+    val hairline: () -> Float = remember(revealState, swipeEnter) { { (1f - revealState.value.coerceIn(0f, 1f)) * swipeEnter.chromeAlpha() } }
     val revealing by remember(revealState) { derivedStateOf { revealState.value > 0.004f && !back.landing } }
     // Fullscreen bands the shrunken picture leaves free (shorter on a phone held sideways).
     val frameHeightDp = if (turned) configuration.screenWidthDp else configuration.screenHeightDp
@@ -635,6 +637,10 @@ fun BiliVideoPlayer(
     // 仅听声音 shows the subtitles as lyrics where the picture was (not in the PiP window).
     val lyricsShown = ctrl.audioOnly && !inPip && !pipEntering && target != null
     val showCover = target == null || (!settled && !liveFlight) || (!ctrl.firstFrameRendered && phase !is PlayerPhase.Error)
+    SwipeEnterFullscreenEffect(
+        state = swipeEnter,
+        enabled = inline && !inPip && !pipEntering && !lyricsShown && !landing,
+    )
 
     // ── Pinch zoom (fullscreen picture card only) and 截图.
     val zoom = remember { PictureZoom() }
@@ -814,72 +820,75 @@ fun BiliVideoPlayer(
                             )
                             .then(if (fill) Modifier else Modifier.clip(LocalPlayerPictureShape.current).background(Color.Black)),
                     ) {
-                        if (settled || liveFlight) {
-                            // The video view is rebuilt whenever its frame changes size (inline ⇄
-                            // fullscreen, window resize). On some devices a resized SurfaceView keeps its
-                            // old size and the picture sits small in a corner of the fullscreen frame; a
-                            // new view is laid out at the right size from its first frame. A TextureView
-                            // resizes fine, so it is kept across the back gesture's landing (no blank frame
-                            // as the picture flies into its slot).
-                            val sizeKey = if (surfaceType == SURFACE_TYPE_SURFACE_VIEW) fullscreen else null
-                            key(surfaceType, sizeKey, configuration.screenWidthDp, configuration.screenHeightDp) {
-                                ContentFrame(
-                                    player = ctrl.player,
-                                    modifier = Modifier
+                        Box(Modifier.fillMaxSize().clipToBounds().swipeEnterProgressiveBlur(swipeEnter)) {
+                            if (settled || liveFlight) {
+                                // The video view is rebuilt whenever its frame changes size (inline ⇄
+                                // fullscreen, window resize). On some devices a resized SurfaceView keeps its
+                                // old size and the picture sits small in a corner of the fullscreen frame; a
+                                // new view is laid out at the right size from its first frame. A TextureView
+                                // resizes fine, so it is kept across the back gesture's landing (no blank frame
+                                // as the picture flies into its slot).
+                                val sizeKey = if (surfaceType == SURFACE_TYPE_SURFACE_VIEW) fullscreen else null
+                                key(surfaceType, sizeKey, configuration.screenWidthDp, configuration.screenHeightDp) {
+                                    ContentFrame(
+                                        player = ctrl.player,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .then(
+                                                // Pinch zoom and the capture's kick: on the video view only (a
+                                                // SurfaceView is never scaled, see surfaceType).
+                                                if (surfaceType == SURFACE_TYPE_TEXTURE_VIEW) {
+                                                    Modifier.graphicsLayer {
+                                                        val k = shot.kick.value * zoom.scale * swipeEnter.currentScale
+                                                        scaleX = k
+                                                        scaleY = k
+                                                        translationX = zoom.offset.x
+                                                        translationY = zoom.offset.y
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        surfaceType = surfaceType,
+                                        contentScale = pictureFit.scale,
+                                        shutter = {
+                                            DisposableEffect(Unit) {
+                                                shutterCount++
+                                                onDispose { shutterCount = (shutterCount - 1).coerceAtLeast(0) }
+                                            }
+                                        },
+                                    )
+                                }
+                                pipBridge?.let {
+                                    Image(
+                                        it,
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer { alpha = if (shutterCount > 0) 1f else bridgeAlpha.value },
+                                        contentScale = pictureFit.scale,
+                                    )
+                                }
+                                // 截图: a white flash over the picture.
+                                Box(
+                                    Modifier
                                         .fillMaxSize()
-                                        .then(
-                                            // Pinch zoom and the capture's kick: on the video view only (a
-                                            // SurfaceView is never scaled, see surfaceType).
-                                            if (surfaceType == SURFACE_TYPE_TEXTURE_VIEW) {
-                                                Modifier.graphicsLayer {
-                                                    val k = shot.kick.value * zoom.scale
-                                                    scaleX = k
-                                                    scaleY = k
-                                                    translationX = zoom.offset.x
-                                                    translationY = zoom.offset.y
-                                                }
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    surfaceType = surfaceType,
-                                    contentScale = pictureFit.scale,
-                                    shutter = {
-                                        DisposableEffect(Unit) {
-                                            shutterCount++
-                                            onDispose { shutterCount = (shutterCount - 1).coerceAtLeast(0) }
-                                        }
-                                    },
+                                        .drawBehind {
+                                            val a = shot.flash.value
+                                            if (a > 0.004f) drawRect(Color.White, alpha = a)
+                                        },
                                 )
                             }
-                            pipBridge?.let {
-                                Image(
-                                    it,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer { alpha = if (shutterCount > 0) 1f else bridgeAlpha.value },
-                                    contentScale = pictureFit.scale,
-                                )
+                            AnimatedVisibility(
+                                visible = showCover,
+                                enter = fadeIn(YoinMotion.defaultEffectsSpec()),
+                                exit = fadeOut(YoinMotion.slowEffectsSpec()),
+                                modifier = Modifier.fillMaxSize().swipeEnterVideoScale(swipeEnter),
+                            ) {
+                                CoverLoading(ctrl = ctrl, cover = target?.cover.orEmpty(), big = fullscreen)
                             }
-                            // 截图: a white flash over the picture.
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .drawBehind {
-                                        val a = shot.flash.value
-                                        if (a > 0.004f) drawRect(Color.White, alpha = a)
-                                    },
-                            )
                         }
-                        AnimatedVisibility(
-                            visible = showCover,
-                            enter = fadeIn(YoinMotion.defaultEffectsSpec()),
-                            exit = fadeOut(YoinMotion.slowEffectsSpec()),
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
-                            CoverLoading(ctrl = ctrl, cover = target?.cover.orEmpty(), big = fullscreen)
-                        }
+                        SwipeEnterEdgeScrim(swipeEnter, Modifier.fillMaxSize())
                         if (!inPip && !pipEntering && !lyricsShown) {
                             DanmakuLayer(ctrl = ctrl, big = fullscreen)
                         }
@@ -936,6 +945,7 @@ fun BiliVideoPlayer(
                                         onSwipeExit = actions.onBack,
                                         onSwipeEnter = actions.onFullscreen,
                                         swipeBack = back,
+                                        swipeEnter = swipeEnter,
                                     )
                                 },
                             ),
@@ -1012,7 +1022,7 @@ fun BiliVideoPlayer(
                                         canPip = canPip && activity != null,
                                         topInset = topInset,
                                         reveal = reveal,
-                                        modifier = Modifier.align(Alignment.TopCenter),
+                                        modifier = Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = swipeEnter.chromeAlpha() },
                                     )
                                 } else {
                                     FullscreenTopBar(
@@ -1036,7 +1046,9 @@ fun BiliVideoPlayer(
                                 shown = shown,
                                 big = fullscreen,
                                 onPlay = actions.onPlay,
-                                modifier = Modifier.align(Alignment.Center),
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .then(if (inline) Modifier.graphicsLayer { alpha = swipeEnter.chromeAlpha() } else Modifier),
                             )
                         } else if (!inPip) {
                             TapFlash(ui.feedback, Modifier.align(Alignment.Center))
