@@ -197,144 +197,81 @@ class PlayerGesturesTest {
     }
 
     @Test
-    fun magneticSeekStaysLockedOnAdvancingLiveUntilBreakaway() {
-        val density = 3f
-        val widthPx = 1200 // 400dp
-        val duration = 600_000L
-        val msPerPx = seekSensitivityMsPerPx(widthPx, density, duration)
-        val capturePx = SeekCaptureDp * density // 18px
-        val breakawayPx = SeekBreakawayDp * density // 30px
+    fun seekSnapFirstExcursionIsFreeEvenWithinTwoSeconds() {
+        // Not armed yet: a +1.5 s nudge (inside the 2 s capture) stays a real seek target.
+        val nudge = stepSeekSnap(
+            snapped = false,
+            armed = false,
+            prevTargetMs = 100_000L,
+            targetMs = 101_500L,
+            liveMs = 100_000L,
+            captureMs = 2_000L,
+            breakawayMs = 2_800L,
+        )
+        assertFalse(nudge.snapped)
+        assertFalse(nudge.armed)
+        assertEquals(0, nudge.transition)
 
-        var snapped = true
-        var wellPx = 0f
-        var freeTargetMs = 100_000L
+        // Easing back to +0.5 s inside the first excursion: still free (no snap before arming).
+        val back = stepSeekSnap(false, nudge.armed, 101_500L, 100_500L, 100_000L, 2_000L, 2_800L)
+        assertFalse(back.snapped)
+        assertEquals(0, back.transition)
 
-        // Drag +24px (< 30px breakaway) while live playback advances from 100s to 101s:
-        // must stay locked on latest liveMs.
-        val s1 = stepMagneticSeek(snapped, wellPx, freeTargetMs, dragX = 24f, liveMs = 101_000L, duration, msPerPx, capturePx, breakawayPx)
-        assertTrue(s1.snapped)
-        assertEquals(0, s1.transition)
-        assertEquals(24f, s1.wellPx, 1e-4f)
-        assertEquals(101_000L, s1.freeTargetMs)
-
-        // Push another +8px (total 32px > 30px breakaway): pops out with transition == 1.
-        snapped = s1.snapped
-        wellPx = s1.wellPx
-        freeTargetMs = s1.freeTargetMs
-        val s2 = stepMagneticSeek(snapped, wellPx, freeTargetMs, dragX = 8f, liveMs = 101_200L, duration, msPerPx, capturePx, breakawayPx)
-        assertFalse(s2.snapped)
-        assertEquals(1, s2.transition)
-        assertEquals(0f, s2.wellPx, 1e-4f)
-        assertTrue(s2.freeTargetMs > 101_200L)
+        // Reaching 2 s away arms the snap.
+        val out = stepSeekSnap(false, back.armed, 100_500L, 102_000L, 100_000L, 2_000L, 2_800L)
+        assertFalse(out.snapped)
+        assertTrue(out.armed)
     }
 
     @Test
-    fun magneticSeekCapturesWhenApproachingOrCrossingMovingLiveAndGuardsEndpoints() {
-        val density = 3f
-        val widthPx = 1200
-        val duration = 600_000L
-        val msPerPx = seekSensitivityMsPerPx(widthPx, density, duration) // 110 / 3
-        val capturePx = SeekCaptureDp * density // 18px
-        val breakawayPx = SeekBreakawayDp * density // 30px
+    fun seekSnapCatchesLiveUnderTwoSecondsOnTheWayBackAndLetsGoPastHysteresis() {
+        // Armed at +5 s, dragging back to +1.9 s (< 2 s) snaps the playing position onto the target.
+        val caught = stepSeekSnap(false, true, 105_000L, 101_900L, 100_000L, 2_000L, 2_800L)
+        assertTrue(caught.snapped)
+        assertEquals(-1, caught.transition)
 
-        // 1. Detached at +25px ahead of live: dragging left into ±18px captures onto live.
-        val captured = stepMagneticSeek(
-            snapped = false,
-            wellPx = 0f,
-            freeTargetMs = 100_000L + (25f * msPerPx).toLong(),
-            dragX = -15f,
-            liveMs = 100_000L,
-            durationMs = duration,
-            msPerPx = msPerPx,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertTrue(captured.snapped)
-        assertEquals(-1, captured.transition)
-        assertEquals(100_000L, captured.freeTargetMs)
+        // Exactly 2 s back is not yet "under 2 s".
+        val edge = stepSeekSnap(false, true, 105_000L, 102_000L, 100_000L, 2_000L, 2_800L)
+        assertFalse(edge.snapped)
 
-        // 2. Single fast step crossing right past moving live captures onto live.
-        val crossed = stepMagneticSeek(
-            snapped = false,
-            wellPx = 0f,
-            freeTargetMs = 100_000L + (40f * msPerPx).toLong(),
-            dragX = -90f,
-            liveMs = 100_500L,
-            durationMs = duration,
-            msPerPx = msPerPx,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
+        // While snapped the target keeps following the finger; up to the breakaway it stays snapped.
+        val hold = stepSeekSnap(true, true, 101_900L, 102_700L, 100_000L, 2_000L, 2_800L)
+        assertTrue(hold.snapped)
+        assertEquals(0, hold.transition)
+
+        // Past the breakaway it lets go.
+        val gone = stepSeekSnap(true, true, 102_700L, 102_900L, 100_000L, 2_000L, 2_800L)
+        assertFalse(gone.snapped)
+        assertEquals(1, gone.transition)
+
+        // A fast flick straight across the playing position still snaps.
+        val crossed = stepSeekSnap(false, true, 104_000L, 97_500L, 100_000L, 2_000L, 2_800L)
         assertTrue(crossed.snapped)
         assertEquals(-1, crossed.transition)
-        assertEquals(100_500L, crossed.freeTargetMs)
 
-        // 3. Endpoint guard near 0:00 (liveMs = 100ms, already detached on the left edge 0ms or 50ms, pushing further left):
-        // must NOT capture back to live when clamped at 0L!
-        val edgePush = stepMagneticSeek(
-            snapped = false,
-            wellPx = 0f,
-            freeTargetMs = 0L,
-            dragX = -10f,
-            liveMs = 100L,
-            durationMs = duration,
-            msPerPx = msPerPx,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertFalse(edgePush.snapped)
-        assertEquals(0, edgePush.transition)
-        assertEquals(0L, edgePush.freeTargetMs)
+        // Moving away (not approaching) inside the zone does not snap.
+        val away = stepSeekSnap(false, true, 101_000L, 101_500L, 100_000L, 2_000L, 2_800L)
+        assertFalse(away.snapped)
     }
 
     @Test
-    fun trackMagneticScrubSnapsAndBreaksAwayWithHysteresis() {
-        val w = 1000f
-        val capturePx = 18f
-        val breakawayPx = 30f
-        val live = 0.4f // 400px
+    fun seekCaptureIsTwoSecondsOnNormalVideosAndShrinksOnShortClips() {
+        val density = 3f
+        val widthPx = 1200 // 400dp
+        val msPerPx = seekSensitivityMsPerPx(widthPx, density, 460_000L) // 220 ms/dp
+        val capture = seekCaptureMs(460_000L, msPerPx, density)
+        assertEquals(2_000L, capture)
+        assertTrue(seekBreakawayMs(capture, msPerPx, density) > capture)
 
-        // Within ±30px while snapped: stays snapped with wellTension
-        val hold = stepTrackMagneticScrub(
-            snapped = true,
-            prevRawFraction = 0.40f,
-            rawFraction = 0.42f, // +20px
-            liveFraction = live,
-            widthPx = w,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertTrue(hold.snapped)
-        assertEquals(live, hold.fraction, 1e-6f)
-        assertEquals(20f / 30f, hold.wellFraction, 1e-4f)
+        // A 15 s clip: a tenth of it (1.5 s), never more than 18dp of travel.
+        val shortMsPerPx = seekSensitivityMsPerPx(widthPx, density, 15_000L)
+        val shortCapture = seekCaptureMs(15_000L, shortMsPerPx, density)
+        assertTrue(shortCapture <= 1_500L)
+        assertTrue(shortCapture <= (SeekMaxCaptureDp * density * shortMsPerPx).toLong())
 
-        // Pull past +30px: pops out
-        val pop = stepTrackMagneticScrub(
-            snapped = true,
-            prevRawFraction = 0.42f,
-            rawFraction = 0.435f, // +35px
-            liveFraction = live,
-            widthPx = w,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertFalse(pop.snapped)
-        assertEquals(1, pop.transition)
-        assertEquals(0.435f, pop.fraction, 1e-6f)
-
-        // Approach back into +12px: captures onto live
-        val cap = stepTrackMagneticScrub(
-            snapped = false,
-            prevRawFraction = 0.435f,
-            rawFraction = 0.412f, // +12px <= 18px
-            liveFraction = live,
-            widthPx = w,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertTrue(cap.snapped)
-        assertEquals(-1, cap.transition)
-        assertEquals(live, cap.fraction, 1e-6f)
+        // On the bar of a long video the snap is at least 3dp wide.
+        val track = trackSeekCaptureMs(1_200_000L, 1000f, density)
+        assertTrue(track >= (SeekTrackMinCaptureDp * density * 1_200_000L / 1000f).toLong())
     }
 
     @Test
@@ -395,55 +332,5 @@ class PlayerGesturesTest {
         assertEquals("-8 秒", formatSeekDelta(-8_200L))
         assertEquals("+1:25", formatSeekDelta(85_000L))
         assertEquals("-2:05", formatSeekDelta(-125_000L))
-    }
-
-    @Test
-    fun magneticSeekCapturesWithinThreeSecondsOfLiveAndBreaksAwayCleanly() {
-        val density = 3f
-        val widthPx = 1200 // 400dp
-        val duration = 460_000L // 7:40
-        val msPerPx = seekSensitivityMsPerPx(widthPx, density, duration) // 220 / 3
-        val capturePx = seekCapturePx(duration, msPerPx, density)
-        val breakawayPx = seekBreakawayPx(capturePx, density)
-
-        // Capture radius maps to exact ±3s on standard videos; breakaway adds +4dp (~0.88s) hysteresis.
-        assertEquals(3_000f, capturePx * msPerPx, 20f)
-        assertTrue(breakawayPx * msPerPx > 3_500f)
-
-        // Dragging back from +5s down to +2.9s (within ±3s of live): snaps immediately & syncs target to liveMs.
-        val snappedIn = stepMagneticSeek(
-            snapped = false,
-            wellPx = 0f,
-            freeTargetMs = 105_000L,
-            dragX = -2_100f / msPerPx,
-            liveMs = 100_000L,
-            durationMs = duration,
-            msPerPx = msPerPx,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertTrue(snappedIn.snapped)
-        assertEquals(-1, snappedIn.transition)
-        assertEquals(100_000L, snappedIn.freeTargetMs)
-
-        // Pulling +3.2s from snapped state stays locked on advancing live (<= breakaway).
-        val stayLocked = stepMagneticSeek(
-            snapped = true,
-            wellPx = 0f,
-            freeTargetMs = 100_000L,
-            dragX = 3_200f / msPerPx,
-            liveMs = 100_400L,
-            durationMs = duration,
-            msPerPx = msPerPx,
-            capturePx = capturePx,
-            breakawayPx = breakawayPx,
-        )
-        assertTrue(stayLocked.snapped)
-        assertEquals(100_400L, stayLocked.freeTargetMs)
-
-        // Short 15s clip caps capture at 18dp so it stays nimble.
-        val shortMsPerPx = seekSensitivityMsPerPx(widthPx, density, 15_000L)
-        val shortCapturePx = seekCapturePx(15_000L, shortMsPerPx, density)
-        assertTrue(shortCapturePx <= SeekMaxCaptureDp * density + 0.01f)
     }
 }

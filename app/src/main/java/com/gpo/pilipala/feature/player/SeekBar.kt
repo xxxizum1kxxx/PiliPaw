@@ -324,18 +324,21 @@ internal fun PlayerSeekBar(
         active = activePreview && duration > 0L,
         snapped = snapped,
         logicalFrac = {
+            // What springs is the live position: onto the target while snapped, back home when it lets go.
             val d = duration.coerceAtLeast(1L)
             val l = (live.value.toFloat() / d).coerceIn(0f, 1f)
-            when {
-                scrub.fraction != null -> if (scrub.snappedToLive) l else (scrub.fraction ?: l)
-                feedback?.seekActive == true -> if (feedback.seekSnapped) l else ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+            val target = when {
+                scrub.fraction != null -> scrub.fraction ?: l
+                feedback?.seekActive == true -> ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
                 else -> l
             }
+            if (snapped) target else l
         },
         transitionSeq = seq,
         transitionDir = dir,
     )
     val lastTargetFrac = remember { floatArrayOf(0f) }
+    val lastSnapped = remember { booleanArrayOf(false) }
 
     Box(
         modifier
@@ -356,16 +359,16 @@ internal fun PlayerSeekBar(
                     down.consume()
                     fun at(x: Float) = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                     val wPx = size.width.toFloat().coerceAtLeast(1f)
-                    val capturePx = trackScrubCapturePx(duration, wPx, density)
-                    val breakawayPx = capturePx + hysteresisPx
-                    var rawF = at(down.position.x)
-                    val liveDownF = (ctrl.exactPositionMs().toFloat() / duration).coerceIn(0f, 1f)
-                    var isSnapped = abs((rawF - liveDownF) * wPx) <= capturePx
-                    var f = if (isSnapped) liveDownF else rawF
+                    val captureMs = trackSeekCaptureMs(duration, wPx, density)
+                    val breakawayMs = captureMs + (hysteresisPx * duration / wPx).toLong()
+                    var f = at(down.position.x)
+                    // Pressed away from the playhead: coming back to it snaps; pressed on it: the first nudge is free.
+                    var isSnapped = false
+                    var armed = abs((f * duration).toLong() - ctrl.exactPositionMs()) >= captureMs
                     pressed = true
                     scrub.fraction = f
-                    scrub.snappedToLive = isSnapped
-                    scrub.wellFraction = if (isSnapped && breakawayPx > 0f) ((rawF - liveDownF) * wPx / breakawayPx).coerceIn(-1f, 1f) else 0f
+                    scrub.snappedToLive = false
+                    scrub.wellFraction = 0f
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     latestPoke()
                     var lastChapter = latestChapters.at((f * duration).toLong())
@@ -379,21 +382,20 @@ internal fun PlayerSeekBar(
                                 committed = true
                                 break
                             }
-                            val nextRaw = at(change.position.x)
+                            val nextF = at(change.position.x)
                             change.consume()
-                            val liveF = (ctrl.exactPositionMs().toFloat() / duration).coerceIn(0f, 1f)
-                            val step = stepTrackMagneticScrub(
+                            val step = stepSeekSnap(
                                 snapped = isSnapped,
-                                prevRawFraction = rawF,
-                                rawFraction = nextRaw,
-                                liveFraction = liveF,
-                                widthPx = wPx,
-                                capturePx = capturePx,
-                                breakawayPx = breakawayPx,
+                                armed = armed,
+                                prevTargetMs = (f * duration).toLong(),
+                                targetMs = (nextF * duration).toLong(),
+                                liveMs = ctrl.exactPositionMs(),
+                                captureMs = captureMs,
+                                breakawayMs = breakawayMs,
                             )
-                            rawF = nextRaw
+                            f = nextF
                             isSnapped = step.snapped
-                            f = step.fraction
+                            armed = step.armed
                             if (step.transition > 0) {
                                 rich.scrubTick()
                                 scrub.transitionDir = step.transition
@@ -405,7 +407,6 @@ internal fun PlayerSeekBar(
                             }
                             scrub.fraction = f
                             scrub.snappedToLive = isSnapped
-                            scrub.wellFraction = step.wellFraction
                             val chapter = latestChapters.at((f * duration).toLong())
                             if (chapter != lastChapter) {
                                 lastChapter = chapter
@@ -454,38 +455,37 @@ internal fun PlayerSeekBar(
             val liveFrac = if (d > 0) (live.value.toFloat() / d).coerceIn(0f, 1f) else 0f
             val buffered = if (d > 0) (ctrl.bufferedMs.toFloat() / d).coerceIn(0f, 1f) else 0f
             val activeNow = (scrub.fraction != null || feedback?.seekActive == true) && d > 0L
+            var liveDrawn = liveFrac
             val visualFrac: Float? = if (activeNow) {
-                val base = when {
-                    scrub.fraction != null -> if (scrub.snappedToLive) liveFrac else (scrub.fraction ?: liveFrac)
-                    feedback?.seekActive == true -> if (feedback.seekSnapped) liveFrac else ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+                // The target follows the finger; while snapped the live position rides onto it.
+                val target = when {
+                    scrub.fraction != null -> scrub.fraction ?: liveFrac
+                    feedback?.seekActive == true -> ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
                     else -> liveFrac
                 }
-                val combined = (base + springVisual.residual.value).coerceIn(0f, 1f)
-                springVisual.lastVisualFrac = combined
-                lastTargetFrac[0] = combined
-                combined
+                liveDrawn = ((if (snapped) target else liveFrac) + springVisual.residual.value).coerceIn(0f, 1f)
+                springVisual.lastVisualFrac = liveDrawn
+                lastTargetFrac[0] = target
+                lastSnapped[0] = snapped
+                target
             } else if (g > 0.01f) {
-                lastTargetFrac[0]
+                // Let go while snapped: the handle folds away where playback carries on.
+                if (lastSnapped[0]) liveFrac else lastTargetFrac[0]
             } else {
                 springVisual.lastVisualFrac = liveFrac
                 null
-            }
-            val wellFrac = when {
-                scrub.fraction != null -> scrub.wellFraction
-                feedback?.seekActive == true -> feedback.seekWellFraction
-                else -> 0f
             }
             val handleTintSnapped = snapped && abs(springVisual.residual.value) < 0.002f
             drawSeekTrack(
                 ink = ink,
                 dualColors = dualColors,
-                live = liveFrac,
+                live = liveDrawn,
                 preview = visualFrac,
                 buffered = buffered,
                 thickness = (3.dp + 5.dp * g).toPx(),
                 grow = g,
                 snappedToLive = handleTintSnapped,
-                wellFraction = wellFrac,
+                wellFraction = 0f,
                 detachKick = springVisual.detachKick.value,
                 chapterStarts = if (d > 0) chapters.mapNotNull { c -> (c.fromMs.toFloat() / d).takeIf { it > 0.002f && it < 0.998f } } else emptyList(),
                 segments = if (d > 0) {
@@ -696,14 +696,16 @@ internal fun ProgressHairline(
         active = seeking,
         snapped = feedback.seekSnapped,
         logicalFrac = {
+            // The live position springs: onto the target while snapped, back home when it lets go.
             val d = duration.coerceAtLeast(1L)
             val l = (live.value.toFloat() / d).coerceIn(0f, 1f)
-            if (feedback.seekSnapped) l else ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+            if (feedback.seekSnapped) ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f) else l
         },
         transitionSeq = feedback.seekTransitionSeq,
         transitionDir = feedback.seekTransitionDir,
     )
     val lastTargetFrac = remember { floatArrayOf(0f) }
+    val lastSnapped = remember { booleanArrayOf(false) }
     val dualColors = rememberDualTrackColors(VideoInk)
     val chapters = ctrl.chapters
     val skips = ctrl.skips
@@ -763,14 +765,16 @@ internal fun ProgressHairline(
             val liveFrac = (live.value.toFloat() / d).coerceIn(0f, 1f)
             val buffered = (ctrl.bufferedMs.toFloat() / d).coerceIn(0f, 1f)
             val activeNow = feedback.seekActive
+            var liveDrawn = liveFrac
             val visualFrac: Float? = if (activeNow) {
-                val base = if (feedback.seekSnapped) liveFrac else ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
-                val combined = (base + springVisual.residual.value).coerceIn(0f, 1f)
-                springVisual.lastVisualFrac = combined
-                lastTargetFrac[0] = combined
-                combined
+                val target = ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+                liveDrawn = ((if (feedback.seekSnapped) target else liveFrac) + springVisual.residual.value).coerceIn(0f, 1f)
+                springVisual.lastVisualFrac = liveDrawn
+                lastTargetFrac[0] = target
+                lastSnapped[0] = feedback.seekSnapped
+                target
             } else if (g > 0.01f) {
-                lastTargetFrac[0]
+                if (lastSnapped[0]) liveFrac else lastTargetFrac[0]
             } else {
                 springVisual.lastVisualFrac = liveFrac
                 null
@@ -787,13 +791,13 @@ internal fun ProgressHairline(
             drawSeekTrack(
                 ink = VideoInk,
                 dualColors = dualColors,
-                live = liveFrac,
+                live = liveDrawn,
                 preview = visualFrac,
                 buffered = buffered,
                 thickness = thPx,
                 grow = g,
                 snappedToLive = handleTintSnapped,
-                wellFraction = if (activeNow) feedback.seekWellFraction else 0f,
+                wellFraction = 0f,
                 detachKick = springVisual.detachKick.value,
                 chapterStarts = chapters.mapNotNull { c -> (c.fromMs.toFloat() / d).takeIf { it > 0.002f && it < 0.998f } },
                 segments = skips.map { sk ->
@@ -908,14 +912,15 @@ internal fun SeekBubbleLayer(
     val liveSec by remember(liveMs) { derivedStateOf { liveMs.value / 1000L } }
     val liveDisplayMs = liveSec * 1000L
 
-    // The last value stays drawn while the bubble scales out.
+    // The last value stays drawn while the bubble scales out. It rides over the target (the
+    // finger), which never jumps; while snapped it reads the playing position.
     val last = remember { floatArrayOf(0f) }
     val lastSnapped = remember { booleanArrayOf(false) }
     if (fraction != null) {
-        last[0] = if (scrub.snappedToLive && duration > 0L) (liveMs.value.toFloat() / duration).coerceIn(0f, 1f) else fraction
+        last[0] = fraction
         lastSnapped[0] = scrub.snappedToLive
     }
-    val f = if (scrubbing && scrub.snappedToLive) (liveMs.value.toFloat() / duration).coerceIn(0f, 1f) else (fraction ?: last[0])
+    val f = fraction ?: last[0]
     val snapped = if (fraction != null) scrub.snappedToLive else lastSnapped[0]
     val timeMs = if (snapped) liveDisplayMs else (f * duration).toLong()
     val chapter = ctrl.chapters.at(timeMs)

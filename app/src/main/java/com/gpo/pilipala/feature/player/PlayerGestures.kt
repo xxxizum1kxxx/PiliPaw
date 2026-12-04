@@ -100,11 +100,17 @@ private val LockCornerPlate = Color.Black.copy(alpha = 0.5f)
 internal const val SeekBaseMsPerDp = 220f
 internal const val SeekMinMsPerDp = 35f
 internal const val SeekOriginDeadzoneDp = 5f
-internal const val SeekCaptureDp = 6f
+/** Coming back this close to the playing position snaps it onto the drag target (cancels the seek). */
+internal const val SeekCaptureMs = 2_000L
+
+/** The snap never reaches further than this on screen (short clips, where 2 s is a long way). */
 internal const val SeekMaxCaptureDp = 18f
-internal const val SeekBreakawayDp = 10f
+
+/** On the seek bar a snap is at least this wide, so it can be hit on a long video. */
+internal const val SeekTrackMinCaptureDp = 3f
+
+/** A snap lets go this much further out than it catches, so it does not chatter. */
 internal const val SeekHysteresisDp = 4f
-internal const val SeekCaptureMs = 3_000L
 
 /** State rendered by [PlayerLevelHud]. */
 @Immutable
@@ -203,128 +209,65 @@ internal fun seekSensitivityMsPerPx(widthPx: Int, density: Float, durationMs: Lo
 }
 
 /**
- * Dynamic magnetic capture radius in px for horizontal picture drag:
- * matches ±3s (`SeekCaptureMs`) on normal videos at 220 ms/dp (~13.6dp) while scaling
- * smoothly and capping at 18dp on short clips.
+ * How close (ms) the drag target has to come back to the playing position to snap: 2 s, less
+ * on a short clip (a tenth of it) and never more than [SeekMaxCaptureDp] of finger travel.
  */
-internal fun seekCapturePx(durationMs: Long, msPerPx: Float, density: Float): Float {
-    val minPx = SeekCaptureDp * density
-    val maxPx = SeekMaxCaptureDp * density
-    if (durationMs <= 0L || msPerPx <= 0f || density <= 0f) return minPx
-    val captureMs = minOf(SeekCaptureMs, (durationMs * 0.10f).toLong())
-    return (captureMs / msPerPx).coerceIn(minPx, maxPx)
+internal fun seekCaptureMs(durationMs: Long, msPerPx: Float, density: Float): Long {
+    if (durationMs <= 0L || msPerPx <= 0f || density <= 0f) return 0L
+    val byTime = minOf(SeekCaptureMs, durationMs / 10)
+    val byTravel = (SeekMaxCaptureDp * density * msPerPx).toLong()
+    return minOf(byTime, byTravel).coerceAtLeast(1L)
 }
 
-internal fun seekBreakawayPx(capturePx: Float, density: Float): Float =
-    maxOf(SeekBreakawayDp * density, capturePx + SeekHysteresisDp * density)
+/** Where a snap lets go again: [SeekHysteresisDp] of finger travel past [captureMs]. */
+internal fun seekBreakawayMs(captureMs: Long, msPerPx: Float, density: Float): Long =
+    captureMs + (SeekHysteresisDp * density * msPerPx).toLong().coerceAtLeast(1L)
 
-/** Direct progress-bar scrub magnetic capture radius in px (~±3s clamped to 5..14dp). */
-internal fun trackScrubCapturePx(durationMs: Long, widthPx: Float, density: Float): Float {
-    val minPx = 5f * density
-    val maxPx = 14f * density
-    if (durationMs <= 0L || widthPx <= 0f || density <= 0f) return minPx
-    return ((SeekCaptureMs.toFloat() / durationMs) * widthPx).coerceIn(minPx, maxPx)
+/** [seekCaptureMs] for the seek bar itself, at least [SeekTrackMinCaptureDp] wide. */
+internal fun trackSeekCaptureMs(durationMs: Long, widthPx: Float, density: Float): Long {
+    if (durationMs <= 0L || widthPx <= 0f || density <= 0f) return 0L
+    val msPerPx = durationMs / widthPx
+    return maxOf(seekCaptureMs(durationMs, msPerPx, density), (SeekTrackMinCaptureDp * density * msPerPx).toLong())
 }
 
-internal data class MagneticSeekStep(
+internal data class SeekSnapStep(
     val snapped: Boolean,
-    val wellPx: Float,
-    val freeTargetMs: Long,
+    val armed: Boolean,
+    /** 0: unchanged, -1: the playing position snapped onto the target, 1: it let go. */
     val transition: Int = 0,
 )
 
 /**
- * Steps horizontal drag seeking with a dynamic magnetic well anchored on the advancing
- * [liveMs] playhead: stays locked within ±[breakawayPx], pops out past [breakawayPx],
- * and re-captures when approaching or crossing [liveMs] within [capturePx].
+ * The seek snap. The drag target always follows the finger; what snaps is the playing
+ * position ([liveMs]), onto the target, and a release while snapped keeps playing where it is.
+ *
+ * The first way out is free: a target still inside [captureMs] seeks (a small nudge works).
+ * Once the target has been [captureMs] or more away ([armed]), bringing it back within
+ * [captureMs] of [liveMs] (or across it) snaps; past [breakawayMs] it lets go again.
  */
-internal fun stepMagneticSeek(
+internal fun stepSeekSnap(
     snapped: Boolean,
-    wellPx: Float,
-    freeTargetMs: Long,
-    dragX: Float,
+    armed: Boolean,
+    prevTargetMs: Long,
+    targetMs: Long,
     liveMs: Long,
-    durationMs: Long,
-    msPerPx: Float,
-    capturePx: Float,
-    breakawayPx: Float,
-): MagneticSeekStep {
-    if (durationMs <= 0L || msPerPx <= 0f) return MagneticSeekStep(true, 0f, 0L)
-    val clampedLive = liveMs.coerceIn(0L, durationMs)
+    captureMs: Long,
+    breakawayMs: Long,
+): SeekSnapStep {
+    val prevOff = prevTargetMs - liveMs
+    val off = targetMs - liveMs
+    val dist = abs(off)
+    val nowArmed = armed || dist >= captureMs
     if (snapped) {
-        val nextWell = wellPx + dragX
-        return if (abs(nextWell) > breakawayPx) {
-            val target = (clampedLive + (nextWell * msPerPx).roundToLong()).coerceIn(0L, durationMs)
-            MagneticSeekStep(snapped = false, wellPx = 0f, freeTargetMs = target, transition = 1)
-        } else {
-            MagneticSeekStep(snapped = true, wellPx = nextWell, freeTargetMs = clampedLive)
-        }
-    } else {
-        val prevDistPx = (freeTargetMs - clampedLive) / msPerPx
-        val nextTarget = (freeTargetMs + (dragX * msPerPx).roundToLong()).coerceIn(0L, durationMs)
-        val nextDistPx = (nextTarget - clampedLive) / msPerPx
-        val crossed = prevDistPx * nextDistPx <= 0f && abs(prevDistPx) > 0.01f
-        val approaching = crossed || abs(nextDistPx) < abs(prevDistPx) - 0.01f
-        return if (approaching && (crossed || abs(nextDistPx) <= capturePx)) {
-            val initWell = nextDistPx.coerceIn(-capturePx * 0.5f, capturePx * 0.5f)
-            MagneticSeekStep(snapped = true, wellPx = initWell, freeTargetMs = clampedLive, transition = -1)
-        } else {
-            MagneticSeekStep(snapped = false, wellPx = 0f, freeTargetMs = nextTarget)
-        }
+        return if (dist > breakawayMs) SeekSnapStep(false, nowArmed, 1) else SeekSnapStep(true, nowArmed)
     }
-}
-
-internal data class TrackScrubStep(
-    val snapped: Boolean,
-    val fraction: Float,
-    val wellFraction: Float,
-    val transition: Int = 0,
-)
-
-/**
- * Shared direct-track scrubbing magnetic helper: locks onto [liveFraction] within
- * [breakawayPx], breaks free past it, and re-captures when dragged back within [capturePx].
- */
-internal fun stepTrackMagneticScrub(
-    snapped: Boolean,
-    prevRawFraction: Float,
-    rawFraction: Float,
-    liveFraction: Float,
-    widthPx: Float,
-    capturePx: Float,
-    breakawayPx: Float,
-): TrackScrubStep {
-    val raw = rawFraction.coerceIn(0f, 1f)
-    val live = liveFraction.coerceIn(0f, 1f)
-    if (widthPx <= 0f || breakawayPx <= 0f) {
-        return TrackScrubStep(snapped = false, fraction = raw, wellFraction = 0f)
-    }
-    return if (snapped) {
-        val distPx = (raw - live) * widthPx
-        if (abs(distPx) > breakawayPx) {
-            TrackScrubStep(snapped = false, fraction = raw, wellFraction = 0f, transition = 1)
-        } else {
-            TrackScrubStep(
-                snapped = true,
-                fraction = live,
-                wellFraction = (distPx / breakawayPx).coerceIn(-1f, 1f),
-            )
-        }
+    if (!armed) return SeekSnapStep(false, nowArmed)
+    val crossed = prevOff != 0L && (off == 0L || (prevOff > 0L) != (off > 0L))
+    val approaching = crossed || dist < abs(prevOff)
+    return if (approaching && (dist < captureMs || (crossed && dist <= breakawayMs))) {
+        SeekSnapStep(true, true, -1)
     } else {
-        val prevDistPx = (prevRawFraction.coerceIn(0f, 1f) - live) * widthPx
-        val newDistPx = (raw - live) * widthPx
-        val crossed = prevDistPx * newDistPx <= 0f && abs(prevDistPx) > 0.01f
-        val approaching = crossed || abs(newDistPx) < abs(prevDistPx) - 0.01f
-        if (approaching && (crossed || abs(newDistPx) <= capturePx)) {
-            TrackScrubStep(
-                snapped = true,
-                fraction = live,
-                wellFraction = (newDistPx / breakawayPx).coerceIn(-0.5f, 0.5f),
-                transition = -1,
-            )
-        } else {
-            TrackScrubStep(snapped = false, fraction = raw, wellFraction = 0f)
-        }
+        SeekSnapStep(false, nowArmed)
     }
 }
 
@@ -618,8 +561,8 @@ internal fun Modifier.playerSurfaceGestures(
                 var axis = if (minimal) DragAxis.Seek else DragAxis.None
                 var seekDuration = 0L
                 var seekTargetMs = 0L
-                var seekSnapped = true
-                var seekWellPx = 0f
+                var seekSnapped = false
+                var seekArmed = false
                 var lastChapter: Chapter? = null
                 var lastSeekEdge = 0
 
@@ -647,8 +590,8 @@ internal fun Modifier.playerSurfaceGestures(
                     }
                     val seekBase = s.exactPositionMs().coerceIn(0L, seekDuration)
                     seekTargetMs = seekBase
-                    seekSnapped = true
-                    seekWellPx = 0f
+                    seekSnapped = false
+                    seekArmed = false
                     lastChapter = s.chapterAt(seekBase)
                     lastSeekEdge = when {
                         seekBase <= 0L -> -1
@@ -704,29 +647,27 @@ internal fun Modifier.playerSurfaceGestures(
                         DragAxis.Seek -> if (s != null && seekDuration > 0L) {
                             val liveMs = s.exactPositionMs().coerceIn(0L, seekDuration)
                             val msPerPx = seekSensitivityMsPerPx(size.width, density.density, seekDuration)
-                            val capturePx = seekCapturePx(seekDuration, msPerPx, density.density)
-                            val breakawayPx = seekBreakawayPx(capturePx, density.density)
-                            val step = stepMagneticSeek(
+                            val captureMs = seekCaptureMs(seekDuration, msPerPx, density.density)
+                            val breakawayMs = seekBreakawayMs(captureMs, msPerPx, density.density)
+                            val prevTargetMs = seekTargetMs
+                            seekTargetMs = (seekTargetMs + (drag.x * msPerPx).roundToLong()).coerceIn(0L, seekDuration)
+                            val step = stepSeekSnap(
                                 snapped = seekSnapped,
-                                wellPx = seekWellPx,
-                                freeTargetMs = seekTargetMs,
-                                dragX = drag.x,
+                                armed = seekArmed,
+                                prevTargetMs = prevTargetMs,
+                                targetMs = seekTargetMs,
                                 liveMs = liveMs,
-                                durationMs = seekDuration,
-                                msPerPx = msPerPx,
-                                capturePx = capturePx,
-                                breakawayPx = breakawayPx,
+                                captureMs = captureMs,
+                                breakawayMs = breakawayMs,
                             )
                             seekSnapped = step.snapped
-                            seekWellPx = step.wellPx
-                            seekTargetMs = step.freeTargetMs
+                            seekArmed = step.armed
                             if (step.transition > 0) {
                                 rich.scrubTick()
                             } else if (step.transition < 0) {
                                 haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                             }
-                            val wellFrac = if (breakawayPx > 0f) (seekWellPx / breakawayPx).coerceIn(-1f, 1f) else 0f
-                            s.onPreview(seekTargetMs, seekSnapped, wellFrac, step.transition)
+                            s.onPreview(seekTargetMs, seekSnapped, 0f, step.transition)
                             if (!seekSnapped) {
                                 val ch = s.chapterAt(seekTargetMs)
                                 if (ch != lastChapter) {

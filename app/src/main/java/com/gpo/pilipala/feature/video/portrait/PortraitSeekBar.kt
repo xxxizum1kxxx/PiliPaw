@@ -45,8 +45,8 @@ import com.gpo.pilipala.feature.player.VideoInk
 import com.gpo.pilipala.feature.player.drawSeekTrack
 import com.gpo.pilipala.feature.player.rememberDualTrackColors
 import com.gpo.pilipala.feature.player.rememberSpringSeekVisual
-import com.gpo.pilipala.feature.player.stepTrackMagneticScrub
-import com.gpo.pilipala.feature.player.trackScrubCapturePx
+import com.gpo.pilipala.feature.player.stepSeekSnap
+import com.gpo.pilipala.feature.player.trackSeekCaptureMs
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.pilipala.ui.theme.YoinMotionRole
 import com.gpo.pilipala.ui.theme.rememberRichHaptics
@@ -75,7 +75,6 @@ internal fun ImmersiveSeekBar(
     var scrubbing by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     var snappedToLive by remember { mutableStateOf(false) }
-    var wellFraction by remember { mutableFloatStateOf(0f) }
     var transitionSeq by remember { mutableIntStateOf(0) }
     var transitionDir by remember { mutableIntStateOf(0) }
 
@@ -112,14 +111,16 @@ internal fun ImmersiveSeekBar(
         active = scrubbing && state.durationMs > 0L,
         snapped = snappedToLive,
         logicalFrac = {
+            // The live position springs: onto the target while snapped, back home when it lets go.
             val d = state.durationMs.coerceAtLeast(1L)
             val l = (clock.longValue.toFloat() / d).coerceIn(0f, 1f)
-            if (snappedToLive) l else scrubFraction
+            if (snappedToLive) scrubFraction else l
         },
         transitionSeq = transitionSeq,
         transitionDir = transitionDir,
     )
     val lastTargetFrac = remember { floatArrayOf(0f) }
+    val lastSnapped = remember { booleanArrayOf(false) }
     val dualColors = rememberDualTrackColors(VideoInk)
 
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -150,15 +151,15 @@ internal fun ImmersiveSeekBar(
                         if (dur <= 0) return@awaitEachGesture
                         val pad = horizontalPadding.toPx()
                         val w = (size.width - pad * 2).coerceAtLeast(1f)
-                        val capturePx = trackScrubCapturePx(dur, w, density)
-                        val breakawayPx = capturePx + hysteresisPx
+                        val captureMs = trackSeekCaptureMs(dur, w, density)
+                        val breakawayMs = captureMs + (hysteresisPx * dur / w).toLong()
                         fun fractionAt(x: Float) = ((x - pad) / w).coerceIn(0f, 1f)
-                        fun liveF() = ((ctrl?.exactPositionMs() ?: state.positionMs).toFloat() / dur).coerceIn(0f, 1f)
+                        fun liveMs() = ctrl?.exactPositionMs() ?: state.positionMs
                         val slop = viewConfiguration.touchSlop
                         pressed = true
-                        var rawF = fractionAt(down.position.x)
-                        var isSnapped = abs((rawF - liveF()) * w) <= capturePx
-                        var fraction = if (isSnapped) liveF() else rawF
+                        var fraction = fractionAt(down.position.x)
+                        var isSnapped = false
+                        var armed = false
                         var dragging = false
                         var cancelled = false
                         while (true) {
@@ -175,30 +176,30 @@ internal fun ImmersiveSeekBar(
                                 if (abs(dx) > slop) {
                                     dragging = true
                                     scrubbing = true
-                                    val lf = liveF()
-                                    isSnapped = abs((fractionAt(change.position.x) - lf) * w) <= capturePx
-                                    scrubFraction = if (isSnapped) lf else fractionAt(change.position.x)
-                                    snappedToLive = isSnapped
-                                    wellFraction = if (isSnapped && breakawayPx > 0f) ((fractionAt(change.position.x) - lf) * w / breakawayPx).coerceIn(-1f, 1f) else 0f
+                                    fraction = fractionAt(change.position.x)
+                                    // Started away from the playhead: coming back to it snaps; on it: the first nudge is free.
+                                    armed = abs((fraction * dur).toLong() - liveMs()) >= captureMs
+                                    isSnapped = false
+                                    scrubFraction = fraction
+                                    snappedToLive = false
                                     latestScrubbingChange(true)
                                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                 }
                             }
                             if (dragging) {
-                                val nextRaw = fractionAt(change.position.x)
-                                val lf = liveF()
-                                val step = stepTrackMagneticScrub(
+                                val nextF = fractionAt(change.position.x)
+                                val step = stepSeekSnap(
                                     snapped = isSnapped,
-                                    prevRawFraction = rawF,
-                                    rawFraction = nextRaw,
-                                    liveFraction = lf,
-                                    widthPx = w,
-                                    capturePx = capturePx,
-                                    breakawayPx = breakawayPx,
+                                    armed = armed,
+                                    prevTargetMs = (fraction * dur).toLong(),
+                                    targetMs = (nextF * dur).toLong(),
+                                    liveMs = liveMs(),
+                                    captureMs = captureMs,
+                                    breakawayMs = breakawayMs,
                                 )
-                                rawF = nextRaw
+                                fraction = nextF
                                 isSnapped = step.snapped
-                                fraction = step.fraction
+                                armed = step.armed
                                 if (step.transition > 0) {
                                     rich.scrubTick()
                                     transitionDir = step.transition
@@ -210,7 +211,6 @@ internal fun ImmersiveSeekBar(
                                 }
                                 scrubFraction = fraction
                                 snappedToLive = isSnapped
-                                wellFraction = step.wellFraction
                                 change.consume()
                             }
                         }
@@ -224,7 +224,6 @@ internal fun ImmersiveSeekBar(
                         if (dragging) {
                             scrubbing = false
                             snappedToLive = false
-                            wellFraction = 0f
                             latestScrubbingChange(false)
                         }
                     }
@@ -239,14 +238,16 @@ internal fun ImmersiveSeekBar(
             val liveFrac = if (d > 0L) (livePos.toFloat() / d).coerceIn(0f, 1f) else 0f
             val buffered = if (d > 0L) ((ctrl?.bufferedMs ?: 0L).toFloat() / d).coerceIn(0f, 1f) else 0f
             val g = grow
+            var liveDrawn = liveFrac
             val previewFrac: Float? = if (scrubbing && d > 0L) {
-                val base = if (snappedToLive) liveFrac else scrubFraction
-                val combined = (base + springVisual.residual.value).coerceIn(0f, 1f)
-                springVisual.lastVisualFrac = combined
-                lastTargetFrac[0] = combined
-                combined
+                // The target follows the finger; while snapped the live position rides onto it.
+                liveDrawn = ((if (snappedToLive) scrubFraction else liveFrac) + springVisual.residual.value).coerceIn(0f, 1f)
+                springVisual.lastVisualFrac = liveDrawn
+                lastTargetFrac[0] = scrubFraction
+                lastSnapped[0] = snappedToLive
+                scrubFraction
             } else if (g > 0.01f && !pressed) {
-                lastTargetFrac[0]
+                if (lastSnapped[0]) liveFrac else lastTargetFrac[0]
             } else {
                 springVisual.lastVisualFrac = liveFrac
                 null
@@ -255,13 +256,13 @@ internal fun ImmersiveSeekBar(
             drawSeekTrack(
                 ink = VideoInk,
                 dualColors = dualColors,
-                live = liveFrac,
+                live = liveDrawn,
                 preview = previewFrac,
                 buffered = buffered,
                 thickness = th,
                 grow = if (previewFrac != null) g else 0f,
                 snappedToLive = handleTintSnapped,
-                wellFraction = if (scrubbing) wellFraction else 0f,
+                wellFraction = 0f,
                 detachKick = springVisual.detachKick.value,
                 chapterStarts = emptyList(),
                 horizontalInsetPx = pad,
