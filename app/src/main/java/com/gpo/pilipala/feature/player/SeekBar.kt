@@ -343,18 +343,17 @@ internal fun PlayerSeekBar(
 
     // Pressing the bar: the target stays under the finger; playback running up to it snaps too.
     val barSnap = remember { SeekSnap(carry = false) }
-    LaunchedEffect(barSnap) {
-        snapshotFlow { pressed }.collectLatest { down ->
-            if (!down) return@collectLatest
-            while (true) {
-                withFrameMillis { }
-                val step = barSnap.tick(ctrl.exactPositionMs())
-                if (step == SnapNone) continue
-                if (step == SnapCaught) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                scrub.snappedToLive = barSnap.snapped
-                scrub.transitionDir = step
-                scrub.transitionSeq++
-            }
+    LaunchedEffect(pressed) {
+        if (!pressed) return@LaunchedEffect
+        while (pressed && barSnap.active) {
+            withFrameMillis { }
+            if (!pressed || !barSnap.active) break
+            val step = barSnap.tick(ctrl.exactPositionMs())
+            if (step == SnapNone || !pressed || !barSnap.active) continue
+            if (step == SnapCaught) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            scrub.snappedToLive = barSnap.snapped
+            scrub.transitionDir = step
+            scrub.transitionSeq++
         }
     }
 
@@ -427,11 +426,13 @@ internal fun PlayerSeekBar(
                             latestPoke()
                         }
                     } finally {
-                        if (committed && !barSnap.snapped) {
+                        val commitBar = committed && !barSnap.snapped
+                        barSnap.end()
+                        pressed = false
+                        if (commitBar) {
                             ctrl.seekTo((f * duration).toLong())
                             haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                         }
-                        pressed = false
                         scrub.fraction = null
                         scrub.snappedToLive = false
                         scrub.wellFraction = 0f

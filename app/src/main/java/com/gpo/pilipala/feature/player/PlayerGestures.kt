@@ -255,6 +255,9 @@ internal const val SnapReleased = 1
  * place on a seek bar and stays there.
  */
 internal class SeekSnap(private val carry: Boolean) {
+    var active = false
+        private set
+
     /** Where a release seeks to while not snapped (ms). */
     var targetMs = 0L
         private set
@@ -277,10 +280,19 @@ internal class SeekSnap(private val carry: Boolean) {
         this.breakawayMs = breakawayMs
         this.durationMs = durationMs
         this.targetMs = targetMs.coerceIn(0L, durationMs)
+        active = true
         snapped = false
         offsetMs = 0L
         lastOffMs = this.targetMs - liveMs
         armed = abs(lastOffMs) >= captureMs
+    }
+
+    /** Stops ticking synchronously on gesture end so a commit seek can never trigger a late SnapCaught. */
+    fun end() {
+        active = false
+        snapped = false
+        armed = false
+        offsetMs = 0L
     }
 
     /** The target as drawn now: carried along with playback while snapped ([carry]). */
@@ -289,6 +301,7 @@ internal class SeekSnap(private val carry: Boolean) {
 
     /** The finger moved the target to [newTargetMs]. */
     fun move(newTargetMs: Long, liveMs: Long): Int {
+        if (!active) return SnapNone
         val target = newTargetMs.coerceIn(0L, durationMs)
         if (snapped) {
             offsetMs += target - targetAt(liveMs)
@@ -309,6 +322,7 @@ internal class SeekSnap(private val carry: Boolean) {
 
     /** Playback moved on (call once a frame while seeking). */
     fun tick(liveMs: Long): Int {
+        if (!active) return SnapNone
         if (snapped) {
             if (carry) targetMs = targetAt(liveMs)
             return SnapNone
@@ -529,17 +543,16 @@ internal fun Modifier.playerSurfaceGestures(
     // target held still is caught when playback runs up to it (and never turns into a rewind).
     val seekSnap = remember { SeekSnap(carry = true) }
     var seekTicking by remember { mutableStateOf(false) }
-    LaunchedEffect(seekSnap) {
-        snapshotFlow { seekTicking }.collectLatest { ticking ->
-            if (!ticking) return@collectLatest
-            while (true) {
-                withFrameMillis { }
-                val s = latestSeek ?: continue
-                val step = seekSnap.tick(s.exactPositionMs())
-                if (step == SnapNone) continue
-                if (step == SnapCaught) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                s.onPreview(seekSnap.targetMs, seekSnap.snapped, seekSnap.offsetMs, step)
-            }
+    LaunchedEffect(seekTicking) {
+        if (!seekTicking) return@LaunchedEffect
+        while (seekTicking && seekSnap.active) {
+            withFrameMillis { }
+            if (!seekTicking || !seekSnap.active) break
+            val s = latestSeek ?: continue
+            val step = seekSnap.tick(s.exactPositionMs())
+            if (step == SnapNone || !seekTicking || !seekSnap.active) continue
+            if (step == SnapCaught) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            s.onPreview(seekSnap.targetMs, seekSnap.snapped, seekSnap.offsetMs, step)
         }
     }
 
@@ -843,9 +856,14 @@ internal fun Modifier.playerSurfaceGestures(
                         onDrag(c, if (minimal) Offset(c.positionChange().x, 0f) else c.positionChange())
                     }
                 } finally {
-                    if (axis == DragAxis.Seek) seekTicking = false
-                    if (ended && axis == DragAxis.Seek && s != null && seekDuration > 0L && !seekSnap.snapped) {
-                        s.onCommit(seekSnap.targetMs)
+                    val commitSeek = ended && axis == DragAxis.Seek && s != null && seekDuration > 0L && !seekSnap.snapped
+                    val commitTargetMs = seekSnap.targetMs
+                    if (axis == DragAxis.Seek) {
+                        seekSnap.end()
+                        seekTicking = false
+                    }
+                    if (commitSeek) {
+                        s?.onCommit(commitTargetMs)
                         haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                     }
                     s?.onClear()

@@ -291,6 +291,18 @@ class PlayerGesturesTest {
     }
 
     @Test
+    fun seekSnapTickAfterEndNeverResurrectsPreview() {
+        val snap = dragSnap()
+        snap.move(105_000L, liveMs = 100_000L)
+        assertFalse(snap.snapped)
+        // Simulate release commit: end() runs before seekTo(105_000L).
+        snap.end()
+        assertFalse(snap.active)
+        assertEquals(SnapNone, snap.tick(105_000L))
+        assertFalse(snap.snapped)
+    }
+
+    @Test
     fun seekCaptureIsTwoSecondsOnNormalVideosAndShrinksOnShortClips() {
         val density = 3f
         val widthPx = 1200 // 400dp

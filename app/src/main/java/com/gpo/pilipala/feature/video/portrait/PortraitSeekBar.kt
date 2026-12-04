@@ -129,18 +129,17 @@ internal fun ImmersiveSeekBar(
 
     // The target stays under the finger; playback running up to it snaps too.
     val barSnap = remember { SeekSnap(carry = false) }
-    LaunchedEffect(barSnap) {
-        snapshotFlow { scrubbing }.collectLatest { on ->
-            if (!on) return@collectLatest
-            while (true) {
-                withFrameMillis { }
-                val step = barSnap.tick(ctrl?.exactPositionMs() ?: state.positionMs)
-                if (step == SnapNone) continue
-                if (step == SnapCaught) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                snappedToLive = barSnap.snapped
-                transitionDir = step
-                transitionSeq++
-            }
+    LaunchedEffect(scrubbing) {
+        if (!scrubbing) return@LaunchedEffect
+        while (scrubbing && barSnap.active) {
+            withFrameMillis { }
+            if (!scrubbing || !barSnap.active) break
+            val step = barSnap.tick(ctrl?.exactPositionMs() ?: state.positionMs)
+            if (step == SnapNone || !scrubbing || !barSnap.active) continue
+            if (step == SnapCaught) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            snappedToLive = barSnap.snapped
+            transitionDir = step
+            transitionSeq++
         }
     }
 
@@ -227,17 +226,19 @@ internal fun ImmersiveSeekBar(
                                 change.consume()
                             }
                         }
-                        if (!cancelled && (!dragging || !barSnap.snapped)) {
-                            val target = (fraction * latestDuration).toLong()
-                            state.seekTo(target)
-                            clock.longValue = target
-                            if (dragging) haptic.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                        }
+                        val commitBar = !cancelled && (!dragging || !barSnap.snapped)
+                        barSnap.end()
                         pressed = false
                         if (dragging) {
                             scrubbing = false
                             snappedToLive = false
                             latestScrubbingChange(false)
+                        }
+                        if (commitBar) {
+                            val target = (fraction * latestDuration).toLong()
+                            state.seekTo(target)
+                            clock.longValue = target
+                            if (dragging) haptic.performHapticFeedback(HapticFeedbackType.GestureEnd)
                         }
                     }
                 }
