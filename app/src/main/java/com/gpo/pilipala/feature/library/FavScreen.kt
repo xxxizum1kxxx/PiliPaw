@@ -1,17 +1,26 @@
 package com.gpo.pilipala.feature.library
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -32,14 +41,10 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import com.gpo.pilipala.core.account.Account
-import com.gpo.pilipala.feature.sources.BilibiliAvatar
-import com.gpo.pilipala.ui.components.LocalBottomBarInset
-import com.gpo.pilipala.ui.components.useSideRail
-import com.gpo.pilipala.ui.shell.LocalTabReselect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,27 +53,42 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gpo.pilipala.core.account.Account
 import com.gpo.pilipala.core.net.BiliClient
 import com.gpo.pilipala.core.net.arr
 import com.gpo.pilipala.core.net.asObj
 import com.gpo.pilipala.core.net.bool
 import com.gpo.pilipala.core.net.int
 import com.gpo.pilipala.core.net.objects
+import com.gpo.pilipala.feature.sources.BilibiliAvatar
 import com.gpo.pilipala.navigation.LocalNavigator
 import com.gpo.pilipala.navigation.Route
+import com.gpo.pilipala.ui.components.EmptyState
+import com.gpo.pilipala.ui.components.ErrorState
 import com.gpo.pilipala.ui.components.LoadMoreEffect
+import com.gpo.pilipala.ui.components.LoadingState
+import com.gpo.pilipala.ui.components.LocalBottomBarInset
+import com.gpo.pilipala.ui.components.MainTabHeader
 import com.gpo.pilipala.ui.components.Page
 import com.gpo.pilipala.ui.components.Pager
+import com.gpo.pilipala.ui.components.RefreshBox
+import com.gpo.pilipala.ui.components.SheetInsets
+import com.gpo.pilipala.ui.components.bleedHorizontal
 import com.gpo.pilipala.ui.components.friendlyMessage
+import com.gpo.pilipala.ui.components.mainTabHorizontalMargin
+import com.gpo.pilipala.ui.components.rememberSheetProperties
 import com.gpo.pilipala.ui.components.rememberToast
+import com.gpo.pilipala.ui.components.seam.seamText
+import com.gpo.pilipala.ui.components.seam.seamViewport
+import com.gpo.pilipala.ui.components.useSideRail
+import com.gpo.pilipala.ui.shell.LocalTabReselect
 import com.gpo.yoin.symbols.YoinSymbols
 import kotlinx.coroutines.launch
-import com.gpo.pilipala.ui.components.rememberSheetProperties
-import com.gpo.pilipala.ui.components.SheetInsets
 
 internal class FavViewModel(val mid: Long) : ViewModel() {
     val isOwner = mid == BiliClient.mid
@@ -128,7 +148,7 @@ internal class FavViewModel(val mid: Long) : ViewModel() {
     }
 }
 
-/** [asTab]: the bottom bar's 收藏 section (no back, clear of the floating bar, reselect scrolls up). */
+/** [asTab]: the bottom bar's 收藏 section (no back, clear of the floating bar, reselect scrolls up/refreshes). */
 @Composable
 fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
     val user by Account.user.collectAsState()
@@ -140,85 +160,72 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
     var sheetFolder by remember { mutableStateOf<FavFolder?>(null) }
     var editor by remember { mutableStateOf<FolderEditorState?>(null) }
     var confirmDelete by remember { mutableStateOf<FavFolder?>(null) }
-    val gridState = rememberLazyGridState()
-    LoadMoreEffect(gridState) { vm.created.loadMore() }
-    val barInset = if (asTab) LocalBottomBarInset.current else 0.dp
-    if (asTab) {
-        val reselect = LocalTabReselect.current
-        LaunchedEffect(reselect) { reselect.collect { gridState.animateScrollToItem(0) } }
-    }
 
-    val showMineShortcut = asTab && !useSideRail()
-    LibraryScaffold(
-        title = if (vm.isOwner) "我的收藏" else "收藏",
-        showBack = !asTab,
-        actions = {
-            if (showMineShortcut) {
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                        nav.push(Route.MyHome)
-                    },
-                    shapes = IconButtonDefaults.shapes(),
-                    modifier = Modifier.padding(end = 4.dp).size(48.dp),
-                ) {
-                    BilibiliAvatar(32.dp)
-                }
-            }
-        },
-        floatingActionButton = {
-            if (vm.isOwner && BiliClient.isLoggedIn) {
-                ExtendedFloatingActionButton(
-                    modifier = Modifier.padding(bottom = barInset),
-                    onClick = { editor = FolderEditorState(null) },
-                    expanded = !gridState.isScrollInProgress,
-                    icon = { Icon(YoinSymbols.Add, null) },
-                    text = { Text("新建") },
-                )
-            }
-        },
-    ) { padding ->
-        PagerBody(vm.created, padding, emptyLabel = "暂无收藏夹", emptyIcon = YoinSymbols.Folder) { listPadding ->
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(168.dp),
-                state = gridState,
-                modifier = Modifier.librarySeam(gridState, listPadding),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = listPadding.calculateTopPadding(),
-                    bottom = listPadding.calculateBottomPadding() + 72.dp + barInset,
-                ),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                sectionHeader("h_created", if (vm.isOwner) "我创建的" else "创建的收藏夹")
-                items(vm.created.items, key = { "c${it.id}" }) { folder ->
-                    val route = Route.FavDetail(folder.id, folder.title, folder.cover)
-                    FolderCard(
-                        folder,
-                        modifier = Modifier.animateItem(),
-                        route = route,
-                        onLongClick = if (vm.isOwner) {
-                            {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                sheetFolder = folder
-                            }
-                        } else null,
-                        onClick = { nav.push(route) },
+    if (asTab) {
+        FavTabBody(
+            vm = vm,
+            mid = mid,
+            onCreateFolder = { editor = FolderEditorState(null) },
+            onLongClickFolder = { sheetFolder = it },
+        )
+    } else {
+        val gridState = rememberLazyGridState()
+        LoadMoreEffect(gridState) { vm.created.loadMore() }
+        LibraryScaffold(
+            title = if (vm.isOwner) "我的收藏" else "收藏",
+            floatingActionButton = {
+                if (vm.isOwner && BiliClient.isLoggedIn) {
+                    ExtendedFloatingActionButton(
+                        onClick = { editor = FolderEditorState(null) },
+                        expanded = !gridState.isScrollInProgress,
+                        icon = { Icon(YoinSymbols.Add, null) },
+                        text = { Text("新建") },
                     )
                 }
-                pagerFooter(vm.created)
-                if (vm.collected.isNotEmpty()) {
-                    sectionHeader("h_collected", if (vm.isOwner) "我收藏的" else "收藏的合集") {
-                        TextButton(onClick = { nav.push(Route.Subscription(mid)) }) { Text("全部") }
-                    }
-                    items(vm.collected, key = { "s${it.id}" }) { folder ->
+            },
+        ) { padding ->
+            PagerBody(vm.created, padding, emptyLabel = "暂无收藏夹", emptyIcon = YoinSymbols.Folder) { listPadding ->
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(168.dp),
+                    state = gridState,
+                    modifier = Modifier.librarySeam(gridState, listPadding),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = listPadding.calculateTopPadding(),
+                        bottom = listPadding.calculateBottomPadding() + 72.dp,
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    sectionHeader("h_created", if (vm.isOwner) "我创建的" else "创建的收藏夹")
+                    items(vm.created.items, key = { "c${it.id}" }) { folder ->
+                        val folderRoute = Route.FavDetail(folder.id, folder.title, folder.cover)
                         FolderCard(
                             folder,
                             modifier = Modifier.animateItem(),
-                            onClick = { nav.push(Route.SubDetail(folder.id, folder.type, folder.title, folder.cover)) },
+                            route = folderRoute,
+                            onLongClick = if (vm.isOwner) {
+                                {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    sheetFolder = folder
+                                }
+                            } else null,
+                            onClick = { nav.push(folderRoute) },
                         )
+                    }
+                    pagerFooter(vm.created)
+                    if (vm.collected.isNotEmpty()) {
+                        sectionHeader("h_collected", if (vm.isOwner) "我收藏的" else "收藏的合集") {
+                            TextButton(onClick = { nav.push(Route.Subscription(mid)) }) { Text("全部") }
+                        }
+                        items(vm.collected, key = { "s${it.id}" }) { folder ->
+                            FolderCard(
+                                folder,
+                                modifier = Modifier.animateItem(),
+                                onClick = { nav.push(Route.SubDetail(folder.id, folder.type, folder.title, folder.cover)) },
+                            )
+                        }
                     }
                 }
             }
@@ -355,6 +362,178 @@ internal fun FolderEditorSheet(
                 enabled = title.isNotBlank() && !saving,
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) { Text(if (editing == null) "创建" else "保存") }
+        }
+    }
+}
+
+@Composable
+private fun FavTabBody(
+    vm: FavViewModel,
+    mid: Long,
+    onCreateFolder: () -> Unit,
+    onLongClickFolder: (FavFolder) -> Unit,
+) {
+    val user by Account.user.collectAsState()
+    val loggedIn = user != null || BiliClient.isLoggedIn
+    LaunchedEffect(loggedIn) {
+        if (loggedIn && vm.created.error != null && vm.created.items.isEmpty()) vm.refresh()
+    }
+    val nav = LocalNavigator.current
+    val haptics = LocalHapticFeedback.current
+    val gridState = rememberLazyGridState()
+    LoadMoreEffect(gridState) { vm.created.loadMore() }
+    val reselect = LocalTabReselect.current
+    val refresh by rememberUpdatedState(vm::refresh)
+    LaunchedEffect(reselect, gridState) {
+        reselect.collect {
+            if (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0) {
+                refresh()
+            } else {
+                if (gridState.firstVisibleItemIndex > 12) gridState.scrollToItem(12)
+                gridState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
+    ) {
+        val margin = mainTabHorizontalMargin(maxWidth)
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val bottom = LocalBottomBarInset.current + navBottom
+        val showMineShortcut = !useSideRail()
+
+        RefreshBox(
+            isRefreshing = loggedIn && vm.created.isRefreshing && vm.created.items.isNotEmpty(),
+            onRefresh = vm::refresh,
+            modifier = Modifier.fillMaxSize(),
+            indicatorPadding = PaddingValues(top = statusTop),
+        ) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(156.dp),
+                state = gridState,
+                modifier = Modifier.fillMaxSize().seamViewport(gridState, underStatusBar = true),
+                contentPadding = PaddingValues(start = margin, end = margin, top = statusTop, bottom = bottom + 88.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "title", span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
+                    MainTabHeader(
+                        title = if (vm.isOwner) "我的收藏" else "收藏",
+                        horizontalPadding = margin,
+                        trailingOpticalInset = 8.dp,
+                        modifier = Modifier.bleedHorizontal(margin),
+                        trailing = if (showMineShortcut) {
+                            {
+                                IconButton(
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                        nav.push(Route.MyHome)
+                                    },
+                                    shapes = IconButtonDefaults.shapes(),
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    BilibiliAvatar(32.dp)
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                }
+
+                when {
+                    !loggedIn -> item(key = "login", span = { GridItemSpan(maxLineSpan) }) {
+                        LoginNeeded(Modifier.height(360.dp))
+                    }
+                    vm.created.items.isEmpty() && vm.collected.isEmpty() && (vm.created.initialLoading || vm.created.isRefreshing) ->
+                        item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                            LoadingState(Modifier.height(360.dp))
+                        }
+                    vm.created.items.isEmpty() && vm.collected.isEmpty() && vm.created.error != null ->
+                        item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                            ErrorState(vm.created.error.orEmpty(), Modifier.height(360.dp), onRetry = vm::refresh)
+                        }
+                    vm.created.items.isEmpty() && vm.collected.isEmpty() ->
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                            EmptyState("暂无收藏夹", Modifier.height(360.dp), icon = YoinSymbols.Folder)
+                        }
+                    else -> {
+                        if (vm.created.items.isNotEmpty()) {
+                            favTabSectionHeader("h_created", if (vm.isOwner) "我创建的" else "创建的收藏夹")
+                            items(vm.created.items, key = { "c${it.id}" }) { folder ->
+                                val folderRoute = Route.FavDetail(folder.id, folder.title, folder.cover)
+                                FolderCard(
+                                    folder,
+                                    modifier = Modifier.animateItem(),
+                                    route = folderRoute,
+                                    onLongClick = if (vm.isOwner) {
+                                        {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onLongClickFolder(folder)
+                                        }
+                                    } else null,
+                                    onClick = { nav.push(folderRoute) },
+                                )
+                            }
+                            pagerFooter(vm.created)
+                        }
+                        if (vm.collected.isNotEmpty()) {
+                            favTabSectionHeader(
+                                key = "h_collected",
+                                title = if (vm.isOwner) "我收藏的" else "收藏的合集",
+                                topPadding = if (vm.created.items.isNotEmpty()) 8.dp else 0.dp,
+                            ) {
+                                TextButton(onClick = { nav.push(Route.Subscription(mid)) }) { Text("全部") }
+                            }
+                            items(vm.collected, key = { "s${it.id}" }) { folder ->
+                                FolderCard(
+                                    folder,
+                                    modifier = Modifier.animateItem(),
+                                    onClick = { nav.push(Route.SubDetail(folder.id, folder.type, folder.title, folder.cover)) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (vm.isOwner && loggedIn) {
+            ExtendedFloatingActionButton(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = margin, bottom = bottom + 12.dp),
+                onClick = onCreateFolder,
+                expanded = !gridState.isScrollInProgress,
+                icon = { Icon(YoinSymbols.Add, null) },
+                text = { Text("新建") },
+            )
+        }
+    }
+}
+
+private fun LazyGridScope.favTabSectionHeader(
+    key: String,
+    title: String,
+    topPadding: Dp = 0.dp,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    item(key = key, span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
+        Row(
+            Modifier.fillMaxWidth().padding(top = topPadding).seamText(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            trailing?.invoke()
         }
     }
 }

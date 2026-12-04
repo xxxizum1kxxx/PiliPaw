@@ -1,6 +1,8 @@
 package com.gpo.pilipala.ui.components
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -14,9 +16,89 @@ import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.gpo.pilipala.navigation.LocalNavigator
+import com.gpo.pilipala.ui.components.seam.seamText
 import com.gpo.yoin.symbols.YoinSymbols
+
+/** Horizontal page margin for main-tab headers and chrome: 16dp on phones, 24dp from Medium up. */
+fun mainTabHorizontalMargin(availableWidth: Dp): Dp = if (availableWidth < 600.dp) 16.dp else 24.dp
+
+/** Lets a full-line item inside a padded lazy list/grid span back to the container edges. */
+fun Modifier.bleedHorizontal(horizontal: Dp): Modifier = layout { measurable, constraints ->
+    val px = horizontal.roundToPx()
+    val w = constraints.maxWidth + px * 2
+    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+    layout(constraints.maxWidth, placeable.height) { placeable.place(-px, 0) }
+}
+
+/**
+ * Shared main-tab header (排行 / 动态 / 收藏) matching DynamicsScreen's baseline typography and
+ * coordinates. Uses a custom [Layout] so an optional [trailing] button (e.g. Fav's 48dp avatar)
+ * centres vertically against the title without pushing the title down.
+ */
+@Composable
+fun MainTabHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 16.dp,
+    topPadding: Dp = 16.dp,
+    bottomPadding: Dp = 4.dp,
+    trailingOpticalInset: Dp = 0.dp,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val titleStyle = MaterialTheme.typography.headlineMedium
+    Layout(
+        modifier = modifier.fillMaxWidth(),
+        content = {
+            Text(
+                text = title,
+                style = titleStyle,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .seamText(titleStyle.fontSize)
+                    .semantics { heading() },
+            )
+            if (trailing != null) {
+                Box { trailing() }
+            }
+        },
+    ) { measurables, constraints ->
+        val hPadPx = horizontalPadding.roundToPx()
+        val topPx = topPadding.roundToPx()
+        val bottomPx = bottomPadding.roundToPx()
+        val trailingPlaceable = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
+        val endPadPx = (hPadPx - trailingOpticalInset.roundToPx()).coerceAtLeast(4.dp.roundToPx())
+        val reservedEnd = if (trailingPlaceable != null) trailingPlaceable.width + endPadPx + 12.dp.roundToPx() else hPadPx
+        val titleMaxWidth = (constraints.maxWidth - hPadPx - reservedEnd).coerceAtLeast(0)
+        val titlePlaceable = measurables[0].measure(constraints.copy(minWidth = 0, maxWidth = titleMaxWidth, minHeight = 0))
+
+        val trailingY = if (trailingPlaceable != null) {
+            (topPx + (titlePlaceable.height - trailingPlaceable.height) / 2).coerceAtLeast(0)
+        } else 0
+        val height = maxOf(
+            topPx + titlePlaceable.height + bottomPx,
+            if (trailingPlaceable != null) trailingY + trailingPlaceable.height else 0,
+        )
+        layout(constraints.maxWidth, height) {
+            titlePlaceable.placeRelative(hPadPx, topPx)
+            trailingPlaceable?.placeRelative(
+                constraints.maxWidth - endPadPx - trailingPlaceable.width,
+                trailingY,
+            )
+        }
+    }
+}
 
 /** Back button using the Yoin Symbols glyph (auto-mirrored). */
 @Composable

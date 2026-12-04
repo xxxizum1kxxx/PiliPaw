@@ -17,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
@@ -25,6 +26,8 @@ import com.gpo.pilipala.core.account.Account
 import com.gpo.pilipala.navigation.LocalNavigator
 import com.gpo.pilipala.navigation.Route
 import com.gpo.pilipala.ui.components.NetImage
+import com.gpo.pilipala.ui.components.seam.seamGraphic
+import com.gpo.pilipala.ui.components.seam.seamText
 import com.gpo.yoin.symbols.YoinSymbols
 
 /**
@@ -103,14 +106,18 @@ internal fun BilibiliAvatar(size: Dp, modifier: Modifier = Modifier) {
         )
     } else {
         Box(
-            modifier.size(size).background(MaterialTheme.colorScheme.primaryContainer, shape),
+            modifier
+                .size(size)
+                .seamGraphic()
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 YoinSymbols.Person,
                 contentDescription = "登录",
                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.size(size * 0.55f),
+                modifier = Modifier.size(size * 0.55f).seamText(),
             )
         }
     }

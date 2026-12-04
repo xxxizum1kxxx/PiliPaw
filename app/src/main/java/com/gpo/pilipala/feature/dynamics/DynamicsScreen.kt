@@ -12,22 +12,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
@@ -70,8 +74,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -102,11 +104,14 @@ import com.gpo.pilipala.ui.components.LoadMoreEffect
 import com.gpo.pilipala.ui.components.LoadingFooter
 import com.gpo.pilipala.ui.components.LoadingState
 import com.gpo.pilipala.ui.components.LocalBottomBarInset
+import com.gpo.pilipala.ui.components.MainTabHeader
 import com.gpo.pilipala.ui.components.NetImage
 import com.gpo.pilipala.ui.components.Pager
 import com.gpo.pilipala.ui.components.RefreshBox
 import com.gpo.pilipala.ui.components.rememberToast
 import com.gpo.pilipala.ui.components.WidthClass
+import com.gpo.pilipala.ui.components.bleedHorizontal
+import com.gpo.pilipala.ui.components.mainTabHorizontalMargin
 import com.gpo.pilipala.ui.components.seam.seamText
 import com.gpo.pilipala.ui.components.seam.seamViewport
 import com.gpo.pilipala.ui.components.widthClass
@@ -288,30 +293,36 @@ private fun ComposeFab(visible: Boolean, modifier: Modifier = Modifier) {
 @Composable
 private fun GuestState() {
     val nav = LocalNavigator.current
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+            .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
     ) {
-        Box(
-            Modifier.size(88.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.secondaryContainer),
-            contentAlignment = Alignment.Center,
+        MainTabHeader(
+            title = "动态",
+            horizontalPadding = mainTabHorizontalMargin(maxWidth),
+        )
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(YoinSymbols.Dynamic, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Box(
+                Modifier.size(88.dp).clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.secondaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(YoinSymbols.Dynamic, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
+            Text("未登录", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            Button(onClick = { nav.push(Route.Login) }, shapes = ButtonDefaults.shapes()) { Text("登录") }
         }
-        Text("未登录", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-        Button(onClick = { nav.push(Route.Login) }, shapes = ButtonDefaults.shapes()) { Text("登录") }
     }
 }
 
 @Composable
 private fun DynamicsFeed(vm: DynamicsViewModel, onPostLanded: () -> Unit) {
     val pager = vm.pager
-    val wc = widthClass()
-    val cols = if (wc == WidthClass.Expanded) 2 else 1
-    val maxWidth = if (cols == 2) 1200.dp else 720.dp
-    val screenW = LocalConfiguration.current.screenWidthDp.dp
-    val side = max(16.dp, (screenW - maxWidth) / 2)
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottom = LocalBottomBarInset.current + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val gridState = rememberLazyStaggeredGridState()
@@ -340,106 +351,112 @@ private fun DynamicsFeed(vm: DynamicsViewModel, onPostLanded: () -> Unit) {
         }
     }
 
-    RefreshBox(
-        isRefreshing = pager.isRefreshing && pager.items.isNotEmpty(),
-        onRefresh = vm::refreshAll,
-        modifier = Modifier.fillMaxSize(),
-        indicatorPadding = PaddingValues(top = statusTop),
-    ) {
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Fixed(cols),
-            state = gridState,
-            // Nothing is pinned but the status bar: the feed sinks under its tide line (the
-            // clock never sits on bare cards), and graphics dot in the floating bar's field.
-            modifier = Modifier.fillMaxSize().seamViewport(gridState, underStatusBar = true),
-            contentPadding = PaddingValues(start = side, end = side, top = statusTop + 8.dp, bottom = bottom + 24.dp),
-            verticalItemSpacing = 12.dp,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cols = if (maxWidth >= 840.dp) 2 else 1
+        val margin = mainTabHorizontalMargin(maxWidth)
+        val maxFeedWidth = if (cols == 2) 1200.dp else 752.dp
+        val side = max(margin, (maxWidth - maxFeedWidth) / 2)
+
+        RefreshBox(
+            isRefreshing = pager.isRefreshing && pager.items.isNotEmpty(),
+            onRefresh = vm::refreshAll,
+            modifier = Modifier.fillMaxSize(),
+            indicatorPadding = PaddingValues(top = statusTop),
         ) {
-            item(key = "title", span = StaggeredGridItemSpan.FullLine) {
-                Text(
-                    "动态",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp).seamText(MaterialTheme.typography.headlineMedium.fontSize),
-                )
-            }
-            val portal = vm.portal
-            if (portal != null && (portal.ups.isNotEmpty() || portal.lives.isNotEmpty())) {
-                item(key = "upsHeader", span = StaggeredGridItemSpan.FullLine) {
-                    val nav = LocalNavigator.current
-                    Row(Modifier.fillMaxWidth().seamText(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "最新关注",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = { nav.push(Route.Follow(portal.myMid.takeIf { it > 0 } ?: BiliClient.mid)) }) {
-                            Text("查看全部")
-                        }
-                    }
-                }
-                item(key = "ups", span = StaggeredGridItemSpan.FullLine) {
-                    UpStrip(
-                        portal = portal,
-                        selected = vm.host?.mid,
-                        side = side,
-                        onSelect = vm::selectUp,
-                        modifier = Modifier.bleed(side),
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(cols),
+                state = gridState,
+                // Nothing is pinned but the status bar: the feed sinks under its tide line (the
+                // clock never sits on bare cards), and graphics dot in the floating bar's field.
+                modifier = Modifier.fillMaxSize().seamViewport(gridState, underStatusBar = true),
+                contentPadding = PaddingValues(start = side, end = side, top = statusTop, bottom = bottom + 24.dp),
+                verticalItemSpacing = 12.dp,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "title", span = StaggeredGridItemSpan.FullLine) {
+                    MainTabHeader(
+                        title = "动态",
+                        horizontalPadding = margin,
+                        modifier = Modifier.bleedHorizontal(side),
                     )
                 }
-            }
-            item(key = "filter", span = StaggeredGridItemSpan.FullLine) {
-                AnimatedContent(
-                    targetState = vm.host,
-                    transitionSpec = { fadeIn(fadeInSpec).togetherWith(fadeOut(fadeOutSpec)) },
-                    contentKey = { it?.mid },
-                    label = "filterHeader",
-                ) { host ->
-                    if (host == null) {
-                        TypeFilter(vm.type, vm::selectType)
-                    } else {
-                        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                val portal = vm.portal
+                if (portal != null && (portal.ups.isNotEmpty() || portal.lives.isNotEmpty())) {
+                    item(key = "upsHeader", span = StaggeredGridItemSpan.FullLine) {
+                        val nav = LocalNavigator.current
+                        Row(Modifier.fillMaxWidth().seamText(), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "${host.name}的动态",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                "最新关注",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
                             )
-                            FilledTonalButton(onClick = { vm.selectUp(null) }, shapes = ButtonDefaults.shapes()) {
-                                Icon(YoinSymbols.Close, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("全部")
+                            TextButton(onClick = { nav.push(Route.Follow(portal.myMid.takeIf { it > 0 } ?: BiliClient.mid)) }) {
+                                Text("查看全部")
+                            }
+                        }
+                    }
+                    item(key = "ups", span = StaggeredGridItemSpan.FullLine) {
+                        UpStrip(
+                            portal = portal,
+                            selected = vm.host?.mid,
+                            side = side,
+                            onSelect = vm::selectUp,
+                            modifier = Modifier.bleedHorizontal(side),
+                        )
+                    }
+                }
+                item(key = "filter", span = StaggeredGridItemSpan.FullLine) {
+                    AnimatedContent(
+                        targetState = vm.host,
+                        transitionSpec = { fadeIn(fadeInSpec).togetherWith(fadeOut(fadeOutSpec)) },
+                        contentKey = { it?.mid },
+                        label = "filterHeader",
+                    ) { host ->
+                        if (host == null) {
+                            TypeFilter(vm.type, vm::selectType)
+                        } else {
+                            Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${host.name}的动态",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                FilledTonalButton(onClick = { vm.selectUp(null) }, shapes = ButtonDefaults.shapes()) {
+                                    Icon(YoinSymbols.Close, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("全部")
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            when {
-                pager.items.isEmpty() && (pager.initialLoading || pager.isRefreshing) -> item(key = "loading", span = StaggeredGridItemSpan.FullLine) {
-                    LoadingState(Modifier.height(360.dp))
+                when {
+                    pager.items.isEmpty() && (pager.initialLoading || pager.isRefreshing) -> item(key = "loading", span = StaggeredGridItemSpan.FullLine) {
+                        LoadingState(Modifier.height(360.dp))
+                    }
+                    pager.items.isEmpty() && pager.error != null -> item(key = "error", span = StaggeredGridItemSpan.FullLine) {
+                        ErrorState(pager.error ?: "", Modifier.height(360.dp), onRetry = vm::refreshAll)
+                    }
+                    pager.items.isEmpty() -> item(key = "empty", span = StaggeredGridItemSpan.FullLine) {
+                        EmptyState("暂无动态", Modifier.height(360.dp), icon = YoinSymbols.Dynamic)
+                    }
                 }
-                pager.items.isEmpty() && pager.error != null -> item(key = "error", span = StaggeredGridItemSpan.FullLine) {
-                    ErrorState(pager.error ?: "", Modifier.height(360.dp), onRetry = vm::refreshAll)
-                }
-                pager.items.isEmpty() -> item(key = "empty", span = StaggeredGridItemSpan.FullLine) {
-                    EmptyState("暂无动态", Modifier.height(360.dp), icon = YoinSymbols.Dynamic)
-                }
-            }
 
-            items(pager.items, key = { it.key }, contentType = { it.kind }) { item ->
-                DynamicCard(item)
-            }
+                items(pager.items, key = { it.key }, contentType = { it.kind }) { item ->
+                    DynamicCard(item)
+                }
 
-            if (pager.isLoadingMore) {
-                item(key = "more", span = StaggeredGridItemSpan.FullLine) { LoadingFooter() }
-            } else if (pager.error != null && pager.items.isNotEmpty()) {
-                item(key = "retry", span = StaggeredGridItemSpan.FullLine) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        TextButton(onClick = pager::loadMore) { Text("重试") }
+                if (pager.isLoadingMore) {
+                    item(key = "more", span = StaggeredGridItemSpan.FullLine) { LoadingFooter() }
+                } else if (pager.error != null && pager.items.isNotEmpty()) {
+                    item(key = "retry", span = StaggeredGridItemSpan.FullLine) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            TextButton(onClick = pager::loadMore) { Text("重试") }
+                        }
                     }
                 }
             }
@@ -680,12 +697,4 @@ private fun LiveChip(live: LiveUser, dimmed: Boolean, onClick: () -> Unit, onLon
             modifier = Modifier.fillMaxWidth().seamText(),
         )
     }
-}
-
-/** Lets a full-line item paint into the grid's side padding (full-bleed rows). */
-internal fun Modifier.bleed(side: Dp): Modifier = layout { measurable, constraints ->
-    val px = side.roundToPx()
-    val w = constraints.maxWidth + px * 2
-    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
-    layout(constraints.maxWidth, placeable.height) { placeable.place(-px, 0) }
 }
