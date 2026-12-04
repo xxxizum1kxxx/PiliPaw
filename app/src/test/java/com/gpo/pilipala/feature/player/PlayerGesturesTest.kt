@@ -396,4 +396,54 @@ class PlayerGesturesTest {
         assertEquals("+1:25", formatSeekDelta(85_000L))
         assertEquals("-2:05", formatSeekDelta(-125_000L))
     }
+
+    @Test
+    fun magneticSeekCapturesWithinThreeSecondsOfLiveAndBreaksAwayCleanly() {
+        val density = 3f
+        val widthPx = 1200 // 400dp
+        val duration = 460_000L // 7:40
+        val msPerPx = seekSensitivityMsPerPx(widthPx, density, duration) // 220 / 3
+        val capturePx = seekCapturePx(duration, msPerPx, density)
+        val breakawayPx = seekBreakawayPx(capturePx, density)
+
+        // Capture radius maps to exact ±3s on standard videos; breakaway adds +4dp (~0.88s) hysteresis.
+        assertEquals(3_000f, capturePx * msPerPx, 20f)
+        assertTrue(breakawayPx * msPerPx > 3_500f)
+
+        // Dragging back from +5s down to +2.9s (within ±3s of live): snaps immediately & syncs target to liveMs.
+        val snappedIn = stepMagneticSeek(
+            snapped = false,
+            wellPx = 0f,
+            freeTargetMs = 105_000L,
+            dragX = -2_100f / msPerPx,
+            liveMs = 100_000L,
+            durationMs = duration,
+            msPerPx = msPerPx,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertTrue(snappedIn.snapped)
+        assertEquals(-1, snappedIn.transition)
+        assertEquals(100_000L, snappedIn.freeTargetMs)
+
+        // Pulling +3.2s from snapped state stays locked on advancing live (<= breakaway).
+        val stayLocked = stepMagneticSeek(
+            snapped = true,
+            wellPx = 0f,
+            freeTargetMs = 100_000L,
+            dragX = 3_200f / msPerPx,
+            liveMs = 100_400L,
+            durationMs = duration,
+            msPerPx = msPerPx,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertTrue(stayLocked.snapped)
+        assertEquals(100_400L, stayLocked.freeTargetMs)
+
+        // Short 15s clip caps capture at 18dp so it stays nimble.
+        val shortMsPerPx = seekSensitivityMsPerPx(widthPx, density, 15_000L)
+        val shortCapturePx = seekCapturePx(15_000L, shortMsPerPx, density)
+        assertTrue(shortCapturePx <= SeekMaxCaptureDp * density + 0.01f)
+    }
 }

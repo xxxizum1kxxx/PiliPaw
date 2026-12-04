@@ -40,13 +40,13 @@ import androidx.compose.ui.unit.dp
 import com.gpo.pilipala.feature.player.BiliPlayerState
 import com.gpo.pilipala.feature.player.MinimalSeekPillCard
 import com.gpo.pilipala.feature.player.PiliPlayerController
-import com.gpo.pilipala.feature.player.SeekBreakawayDp
-import com.gpo.pilipala.feature.player.SeekCaptureDp
+import com.gpo.pilipala.feature.player.SeekHysteresisDp
 import com.gpo.pilipala.feature.player.VideoInk
 import com.gpo.pilipala.feature.player.drawSeekTrack
 import com.gpo.pilipala.feature.player.rememberDualTrackColors
 import com.gpo.pilipala.feature.player.rememberSpringSeekVisual
 import com.gpo.pilipala.feature.player.stepTrackMagneticScrub
+import com.gpo.pilipala.feature.player.trackScrubCapturePx
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.pilipala.ui.theme.YoinMotionRole
 import com.gpo.pilipala.ui.theme.rememberRichHaptics
@@ -143,14 +143,15 @@ internal fun ImmersiveSeekBar(
                 .fillMaxWidth()
                 .height(SeekZone)
                 .pointerInput(state) {
-                    val capturePx = SeekCaptureDp.dp.toPx()
-                    val breakawayPx = SeekBreakawayDp.dp.toPx()
+                    val hysteresisPx = SeekHysteresisDp.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val dur = latestDuration
                         if (dur <= 0) return@awaitEachGesture
                         val pad = horizontalPadding.toPx()
                         val w = (size.width - pad * 2).coerceAtLeast(1f)
+                        val capturePx = trackScrubCapturePx(dur, w, density)
+                        val breakawayPx = capturePx + hysteresisPx
                         fun fractionAt(x: Float) = ((x - pad) / w).coerceIn(0f, 1f)
                         fun liveF() = ((ctrl?.exactPositionMs() ?: state.positionMs).toFloat() / dur).coerceIn(0f, 1f)
                         val slop = viewConfiguration.touchSlop

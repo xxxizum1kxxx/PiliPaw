@@ -349,14 +349,15 @@ internal fun PlayerSeekBar(
                 scrub.trackTop = origin.y + c.size.height / 2f
             }
             .pointerInput(duration) {
-                val capturePx = SeekCaptureDp.dp.toPx()
-                val breakawayPx = SeekBreakawayDp.dp.toPx()
+                val hysteresisPx = SeekHysteresisDp.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (duration <= 0L) return@awaitEachGesture
                     down.consume()
                     fun at(x: Float) = (x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                     val wPx = size.width.toFloat().coerceAtLeast(1f)
+                    val capturePx = trackScrubCapturePx(duration, wPx, density)
+                    val breakawayPx = capturePx + hysteresisPx
                     var rawF = at(down.position.x)
                     val liveDownF = (ctrl.exactPositionMs().toFloat() / duration).coerceIn(0f, 1f)
                     var isSnapped = abs((rawF - liveDownF) * wPx) <= capturePx
