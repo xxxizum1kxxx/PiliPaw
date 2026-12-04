@@ -1,23 +1,23 @@
 package com.gpo.pilipala.feature.live
 
-import android.app.Activity
-import com.gpo.pilipala.feature.player.BrightnessControl
 import com.gpo.pilipala.feature.player.KeepScreenOnEffect
-import com.gpo.pilipala.feature.player.VolumeControl
+import com.gpo.pilipala.feature.player.LevelHudState
+import com.gpo.pilipala.feature.player.PictureFit
+import com.gpo.pilipala.feature.player.PictureZoom
+import com.gpo.pilipala.feature.player.PlayerLevelHud
+import com.gpo.pilipala.feature.player.PlayerLockButton
+import com.gpo.pilipala.feature.player.detectPicturePinch
+import com.gpo.pilipala.feature.player.pinchRest
+import com.gpo.pilipala.feature.player.playerSurfaceGestures
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +37,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,34 +50,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastFirstOrNull
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
@@ -89,12 +81,8 @@ import com.gpo.pilipala.feature.player.turnedContent
 import com.gpo.pilipala.ui.components.NetImage
 import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.pilipala.ui.theme.YoinMotion
-import com.gpo.pilipala.ui.theme.YoinShapeTokens
-import com.gpo.pilipala.ui.theme.withTabularFigures
 import com.gpo.yoin.symbols.YoinSymbols
 import kotlinx.coroutines.delay
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 private val Scrim = Color.Black.copy(alpha = 0.55f)
 
@@ -122,17 +110,19 @@ internal fun LivePlayerView(
     val pipClean = pip || PipSignals.entering
     val haptic = LocalHapticFeedback.current
     var chromeVisible by remember { mutableStateOf(true) }
+    var locked by remember { mutableStateOf(false) }
     var tapCount by remember { mutableStateOf(0) }
-    var levelFeedback by remember { mutableStateOf<Pair<ImageVector, Float>?>(null) }
+    var levelFeedback by remember { mutableStateOf<LevelHudState?>(null) }
     val live = info != null && info.liveStatus != 0 && vm.streamError != "未开播"
     val fadeInSpec = fadeIn(YoinMotion.defaultEffectsSpec())
     val fadeOutSpec = fadeOut(YoinMotion.defaultEffectsSpec())
 
     // A live stream is watched without touching the screen: keep it awake while it plays.
     KeepScreenOnEffect(vm.isPlaying && !vm.screenOffListen)
-    LaunchedEffect(chromeVisible, vm.isPlaying, tapCount) {
+    LaunchedEffect(fullscreen) { if (!fullscreen) locked = false }
+    LaunchedEffect(chromeVisible, locked, vm.isPlaying, tapCount) {
         if (chromeVisible && vm.isPlaying) {
-            delay(4_000)
+            delay(if (locked) 1_800 else 4_000)
             chromeVisible = false
         }
     }
@@ -155,10 +145,21 @@ internal fun LivePlayerView(
     val turnTarget = if (turned) turn else 0f
     val turnSpec = YoinMotion.defaultSpatialSpec<Float>()
     LaunchedEffect(turnTarget) { turnAngle.animateTo(turnTarget, turnSpec) }
-    // A SurfaceView cannot be rotated; the turned picture (and its spring back) draws through a TextureView.
+    val zoom = remember { PictureZoom() }
+    val zoomScope = rememberCoroutineScope()
+    val zoomSpec = YoinMotion.defaultSpatialSpec<Float>()
+    val zoomAllowed = fullscreen && !pip && !pipClean && live
+    LaunchedEffect(zoomAllowed) { if (!zoomAllowed) zoom.snapHome() }
+    LaunchedEffect(back) {
+        if (back != null) {
+            snapshotFlow { back.busy }.collect { busy -> if (busy) zoom.springHome(zoomScope, zoomSpec) }
+        }
+    }
+    val pinchAllowed by rememberUpdatedState(zoomAllowed && !locked && back?.busy != true)
+    // A SurfaceView cannot be rotated or zoomed; the turned picture (and its spring back) draws through a TextureView.
     val turning by remember { derivedStateOf { turnAngle.value != 0f } }
-    // Fullscreen draws through one too, so the back gesture can shrink it toward the inline slot.
-    val surfaceType = if (turned || turning || (fullscreen && !pip)) SURFACE_TYPE_TEXTURE_VIEW else SURFACE_TYPE_SURFACE_VIEW
+    // Fullscreen draws through one too, so the back gesture and pinch zoom can scale it cleanly.
+    val surfaceType = if (turned || turning || (fullscreen && !pip) || zoom.scale != 1f) SURFACE_TYPE_TEXTURE_VIEW else SURFACE_TYPE_SURFACE_VIEW
     if (back != null) SideEffect { back.turned = turned || turning }
     // Window insets describe the unturned window; the turned frame has no bars to avoid.
     val chromeInsets = fullscreen && !turned
@@ -192,7 +193,20 @@ internal fun LivePlayerView(
                 key(surfaceType, fullscreen, configuration.screenWidthDp, configuration.screenHeightDp) {
                     ContentFrame(
                         player = vm.player,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (surfaceType == SURFACE_TYPE_TEXTURE_VIEW) {
+                                    Modifier.graphicsLayer {
+                                        scaleX = zoom.scale
+                                        scaleY = zoom.scale
+                                        translationX = zoom.offset.x
+                                        translationY = zoom.offset.y
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         surfaceType = surfaceType,
                         contentScale = ContentScale.Fit,
                     )
@@ -219,15 +233,47 @@ internal fun LivePlayerView(
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .livePlayerGestures(
-                            activity = activity,
+                        .pointerInput(zoom) {
+                            detectPicturePinch(
+                                zoom = zoom,
+                                enabled = { pinchAllowed },
+                                onStart = { chromeVisible = false },
+                                onRelease = onRelease@{ box ->
+                                    if (!pinchAllowed) {
+                                        zoom.snapHome()
+                                        return@onRelease
+                                    }
+                                    val aspect = runCatching { vm.player.videoSize }
+                                        .getOrNull()
+                                        ?.takeIf { it.width > 0 && it.height > 0 }
+                                        ?.let { it.width * it.pixelWidthHeightRatio / it.height }
+                                        ?: if (vm.isPortraitStream) 9f / 16f else 16f / 9f
+                                    val (s, o) = pinchRest(zoom.scale, zoom.offset, box, aspect, PictureFit.Fit)
+                                    if (s != zoom.scale) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    zoom.springTo(zoomScope, zoomSpec, s, o)
+                                },
+                            )
+                        }
+                        .playerSurfaceGestures(
+                            locked = locked,
                             fullscreen = fullscreen,
                             turned = turned,
+                            activity = activity,
                             onTap = {
                                 chromeVisible = !chromeVisible
                                 tapCount++
                             },
-                            onLevel = { levelFeedback = it },
+                            onTogglePlay = {
+                                if (live) {
+                                    haptic.performHapticFeedback(if (vm.isPlaying) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+                                    vm.togglePlay()
+                                    tapCount++
+                                }
+                            },
+                            onLevelChange = { levelFeedback = it },
+                            onSwipeEnterFullscreen = if (!fullscreen) onToggleFullscreen else null,
+                            onSwipeExitFullscreen = if (fullscreen) onToggleFullscreen else null,
+                            startExitRide = back?.let { b -> { ch -> b.startSwipe?.invoke(ch) == true } },
                         ),
                 )
             }
@@ -257,7 +303,7 @@ internal fun LivePlayerView(
             }
 
             AnimatedVisibility(
-                visible = chromeVisible && !pipClean,
+                visible = chromeVisible && !locked && !pipClean,
                 enter = fadeIn(YoinMotion.defaultEffectsSpec()),
                 // Into PiP the chrome leaves at once, so the flight carries only the picture.
                 exit = if (pipClean) ExitTransition.None else fadeOut(YoinMotion.defaultEffectsSpec()),
@@ -333,174 +379,25 @@ internal fun LivePlayerView(
                 }
             }
 
-            LiveLevelHud(
+            if (fullscreen && !pipClean) {
+                PlayerLockButton(
+                    locked = locked,
+                    visible = chromeVisible,
+                    turned = turned,
+                    onToggle = {
+                        locked = !locked
+                        tapCount++
+                    },
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+            }
+
+            PlayerLevelHud(
                 level = levelFeedback,
                 visible = levelFeedback != null && !pipClean,
                 insets = chromeInsets,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
-        }
-    }
-}
-
-internal fun isLiveGestureEdge(
-    x: Float,
-    y: Float,
-    width: Int,
-    height: Int,
-    edgePx: Float,
-    fullscreen: Boolean,
-    turned: Boolean,
-): Boolean {
-    if (!fullscreen) return false
-    return if (turned) {
-        x < edgePx || x > width - edgePx
-    } else {
-        y < edgePx || y > height - edgePx
-    }
-}
-
-internal fun isLiveVolumeSide(x: Float, width: Int): Boolean = x > width / 2f
-
-internal fun adjustLiveLevel(current: Float, dragY: Float, height: Int, min: Float): Float {
-    if (height <= 0) return current.coerceIn(min, 1f)
-    return (current - dragY / (height * 0.85f)).coerceIn(min, 1f)
-}
-
-/**
- * Tap toggles the controls; vertical drag on the left half adjusts window brightness and
- * on the right half adjusts media volume. Horizontal swipes and fullscreen system-bar edges
- * are left unconsumed.
- */
-@Composable
-private fun Modifier.livePlayerGestures(
-    activity: Activity?,
-    fullscreen: Boolean,
-    turned: Boolean,
-    onTap: () -> Unit,
-    onLevel: (Pair<ImageVector, Float>?) -> Unit,
-): Modifier {
-    val haptics = LocalHapticFeedback.current
-    val context = LocalContext.current
-    val volume = remember(context) { VolumeControl(context) }
-    val latestFullscreen by rememberUpdatedState(fullscreen)
-    val latestTurned by rememberUpdatedState(turned)
-    val latestOnTap by rememberUpdatedState(onTap)
-    val latestOnLevel by rememberUpdatedState(onLevel)
-    return pointerInput(activity, volume) {
-        val slop = viewConfiguration.touchSlop
-        val edge = 40.dp.toPx()
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            if (down.isConsumed) return@awaitEachGesture
-            var total = Offset.Zero
-            var startDragY = 0f
-            var started = false
-            while (true) {
-                val event = awaitPointerEvent()
-                if (event.changes.size > 1) return@awaitEachGesture
-                val c = event.changes.fastFirstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                if (c.changedToUpIgnoreConsumed()) {
-                    if (!c.isConsumed) latestOnTap()
-                    return@awaitEachGesture
-                }
-                if (c.isConsumed) return@awaitEachGesture
-                total += c.positionChangeIgnoreConsumed()
-                val d = total.getDistance()
-                if (d > slop) {
-                    if (abs(total.y) <= abs(total.x) ||
-                        isLiveGestureEdge(down.position.x, down.position.y, size.width, size.height, edge, latestFullscreen, latestTurned)
-                    ) {
-                        return@awaitEachGesture
-                    }
-                    c.consume()
-                    startDragY = total.y * ((d - slop) / d)
-                    started = true
-                    break
-                }
-                awaitPointerEvent(PointerEventPass.Final)
-                if (c.isConsumed) return@awaitEachGesture
-            }
-            if (!started) return@awaitEachGesture
-            val isVolume = isLiveVolumeSide(down.position.x, size.width)
-            var level = if (isVolume) volume.fraction() else BrightnessControl.current(activity)
-            var lastStep = if (isVolume) volume.index else (level * 10).roundToInt()
-            fun applyDrag(dragY: Float) {
-                if (isVolume) {
-                    level = adjustLiveLevel(level, dragY, size.height, min = 0f)
-                    val applied = volume.set(level)
-                    if (applied != lastStep) {
-                        lastStep = applied
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                    }
-                    val icon = if (level <= 0.001f) YoinSymbols.VolumeMute else YoinSymbols.VolumeUp
-                    latestOnLevel(icon to level)
-                } else {
-                    level = adjustLiveLevel(level, dragY, size.height, min = 0.01f)
-                    BrightnessControl.set(activity, level)
-                    val applied = (level * 10).roundToInt()
-                    if (applied != lastStep) {
-                        lastStep = applied
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                    }
-                    latestOnLevel(YoinSymbols.Brightness to level)
-                }
-            }
-            try {
-                applyDrag(startDragY)
-                drag(down.id) { c ->
-                    val dy = c.positionChange().y
-                    c.consume()
-                    applyDrag(dy)
-                }
-            } finally {
-                latestOnLevel(null)
-            }
-        }
-    }
-}
-
-@Composable
-private fun LiveLevelHud(
-    level: Pair<ImageVector, Float>?,
-    visible: Boolean,
-    insets: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    var last by remember { mutableStateOf(YoinSymbols.VolumeUp to 0f) }
-    if (level != null) last = level
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(YoinMotion.fastEffectsSpec()) + slideInVertically(YoinMotion.fastSpatialSpec()) { -it / 2 },
-        exit = fadeOut(YoinMotion.fastEffectsSpec()) + slideOutVertically(YoinMotion.fastSpatialSpec()) { -it / 2 },
-        modifier = modifier
-            .then(if (insets) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)
-            .padding(top = 24.dp),
-    ) {
-        val (icon, value) = last
-        Surface(
-            shape = YoinShapeTokens.Full,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            Row(
-                Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                LinearWavyProgressIndicator(
-                    progress = { value },
-                    modifier = Modifier.width(120.dp),
-                    amplitude = { 0f },
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "${(value * 100).roundToInt()}",
-                    style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-                    modifier = Modifier.widthIn(min = 28.dp),
-                )
-            }
         }
     }
 }

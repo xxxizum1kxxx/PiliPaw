@@ -15,13 +15,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.drag
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.util.fastForEach
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,7 +38,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -72,10 +64,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import com.gpo.pilipala.feature.listen.pinchToListen
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,14 +81,13 @@ import com.gpo.yoin.symbols.YoinSymbols
 import com.gpo.yoin.symbols.rememberPlayPauseSymbolPainter
 import kotlinx.coroutines.delay
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /** Transient gesture feedback shown in the middle / top of the player. */
 @Stable
 internal class GestureFeedback {
     var seekTargetMs by mutableStateOf<Long?>(null)
     var seekDeltaMs by mutableStateOf(0L)
-    var level by mutableStateOf<Pair<ImageVector, Float>?>(null)
+    var level by mutableStateOf<LevelHudState?>(null)
 
     /** Minimal chrome: the play/pause glyph flashed after a tap (bumped per tap). */
     var flash by mutableIntStateOf(0)
@@ -243,6 +232,7 @@ internal fun Modifier.playerGestures(
     ui: PlayerChromeState,
     activity: Activity?,
     fullscreen: Boolean,
+    turned: Boolean,
     minimal: Boolean,
     onDoubleTap: ((Offset) -> Unit)?,
     onSwipeExit: (() -> Unit)? = null,
@@ -250,249 +240,63 @@ internal fun Modifier.playerGestures(
     swipeBack: FullscreenBackState? = null,
 ): Modifier {
     val haptics = LocalHapticFeedback.current
-    val context = LocalContext.current
-    val volume = remember { VolumeControl(context) }
     val feedback = ui.feedback
     val latestFullscreen by rememberUpdatedState(fullscreen)
-    val latestDoubleTap by rememberUpdatedState(onDoubleTap)
-    val latestSwipeExit by rememberUpdatedState(onSwipeExit)
-    val latestSwipeEnter by rememberUpdatedState(onSwipeEnter)
-    val latestSwipeDown by rememberUpdatedState(LocalPictureSwipeDown.current)
     val locked = ui.locked
-    val hasDoubleTap = onDoubleTap != null
     val togglePlay: () -> Unit = {
         haptics.performHapticFeedback(if (ctrl.isPlaying) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
         ctrl.togglePlay()
     }
+    val seekCallbacks = remember(ctrl, feedback) {
+        PlayerSeekCallbacks(
+            durationMs = { ctrl.durationMs },
+            exactPositionMs = { ctrl.exactPositionMs() },
+            chapterAt = { ms -> ctrl.chapters.at(ms) },
+            onPreview = { target, delta ->
+                feedback.seekTargetMs = target
+                feedback.seekDeltaMs = delta
+            },
+            onClear = { feedback.seekTargetMs = null },
+            onCommit = { target -> ctrl.seekTo(target) },
+            doubleTapActive = { feedback.skip.active() },
+            onDoubleTapStep = { dir, at -> feedback.skip.step(dir, at, ctrl) },
+        )
+    }
+    val holdCallbacks = remember(ctrl, feedback, haptics) {
+        PlayerHoldCallbacks(
+            canHold = { ctrl.isPlaying },
+            runHold = { pointer, step -> holdSpeed(pointer, step, ctrl, feedback, haptics) },
+        )
+    }
     return this
         // Two fingers pinching the inline picture in: 仅听声音 (the video page's listen flight).
         .pinchToListen(enabled = { !locked && !latestFullscreen && !minimal })
-        .pointerInput(locked, minimal, hasDoubleTap) {
-            if (minimal) {
-                detectTapGestures(
-                    onTap = {
-                        feedback.flashPlaying = !(ctrl.isPlaying || (ctrl.playWhenReady && !ctrl.ended))
-                        togglePlay()
-                        feedback.flash++
-                    },
-                    onDoubleTap = if (hasDoubleTap) {
-                        { offset -> latestDoubleTap?.invoke(offset) }
-                    } else {
-                        null
-                    },
-                )
-            } else {
-                // Double tap: left third back 10 s, right third forward 10 s, middle play / pause.
-                // During a skip streak a tap on either side third steps at once.
-                fun skip(dir: Int, at: Offset) {
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    feedback.skip.step(dir, at, ctrl)
+        .playerSurfaceGestures(
+            locked = locked,
+            fullscreen = fullscreen,
+            turned = turned,
+            activity = activity,
+            onTap = {
+                if (minimal) {
+                    feedback.flashPlaying = !(ctrl.isPlaying || (ctrl.playWhenReady && !ctrl.ended))
+                    togglePlay()
+                    feedback.flash++
+                } else {
+                    ui.visible = !ui.visible
+                    ui.poke()
                 }
-                detectPlayerTaps(
-                    continues = { at ->
-                        val dir = tapThird(at.x, size.width)
-                        if (!locked && dir != 0 && ctrl.durationMs > 0 && feedback.skip.active()) {
-                            skip(dir, at)
-                            true
-                        } else {
-                            false
-                        }
-                    },
-                    onTap = {
-                        ui.visible = !ui.visible
-                        ui.poke()
-                    },
-                    onDoubleTap = { at ->
-                        if (!locked) {
-                            val dir = tapThird(at.x, size.width)
-                            if (dir != 0 && ctrl.durationMs > 0) skip(dir, at) else togglePlay()
-                        }
-                    },
-                )
-            }
-        }
-        .pointerInput(locked, minimal) {
-            val slop = viewConfiguration.touchSlop
-            val holdTimeout = viewConfiguration.longPressTimeoutMillis
-            val step = HoldSpeedStep.toPx()
-            val edge = 40.dp.toPx()
-            val exitDistance = SwipeExitDistance.toPx()
-            val flick = SwipeFlickDistance.toPx()
-            val flickSpeed = SwipeFlickSpeed.toPx()
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                val early = withTimeoutOrNull(holdTimeout) {
-                    awaitPress(down.id, slop, drags = !locked, horizontalOnly = minimal)
-                }
-                val press: Press = when {
-                    early != null -> early
-                    // Held still: a playing picture speeds up until the finger lifts.
-                    !locked && ctrl.isPlaying -> {
-                        holdSpeed(down.id, step, ctrl, feedback, haptics)
-                        return@awaitEachGesture
-                    }
-                    locked -> {
-                        consumeUntilRelease(down.id)
-                        return@awaitEachGesture
-                    }
-                    else -> awaitPress(down.id, slop, drags = true, horizontalOnly = minimal).also {
-                        // A long press that did nothing does not end as a tap.
-                        if (it == Press.Released) currentEvent.changes.fastForEach { c -> c.consume() }
-                    }
-                }
-                if (press !is Press.Moved) return@awaitEachGesture
-
-                // ── Drag.
-                val seekBase = ctrl.exactPositionMs()
-                var seekTarget = seekBase
-                // 1 seek, 2 volume, 3 brightness, 4 swipe down to exit fullscreen, 5 swipe down to leave
-                // the page (inline, the middle third: the side thirds keep volume / brightness), 6 swipe up to
-                // enter fullscreen (inline, the middle third), -1 ignored. The minimal chrome only seeks;
-                // in fullscreen a drag from the very top / bottom edge is the system's.
-                var mode = when {
-                    minimal -> 1
-                    latestFullscreen && (down.position.y < edge || down.position.y > size.height - edge) -> -1
-                    else -> 0
-                }
-                val startX = down.position.x
-                var travel = 0f
-                // The swipe drives fullscreen back's own ride (FullscreenBack.kt) when it can:
-                // the picture follows the finger home and lands, or springs back.
-                var ride: kotlinx.coroutines.channels.Channel<Float>? = null
-                var level = 0f
-                var lastStep = 0
-                val downVelocity = androidx.compose.ui.input.pointer.util.VelocityTracker()
-                val onDrag: (PointerInputChange, Offset) -> Unit = onDrag@{ change, drag ->
-                    if (mode == -1) return@onDrag
-                    if (mode == 0) {
-                        mode = when {
-                            abs(drag.x) > abs(drag.y) -> if (ctrl.durationMs > 0) 1 else -1
-                            drag.y > 0f && latestFullscreen && latestSwipeExit != null &&
-                                tapThird(startX, size.width) == 0 -> 4
-                            drag.y > 0f && !latestFullscreen && latestSwipeDown != null &&
-                                tapThird(startX, size.width) == 0 -> 5
-                            drag.y < 0f && !latestFullscreen && latestSwipeEnter != null &&
-                                tapThird(startX, size.width) == 0 -> 6
-                            startX > size.width / 2f -> 2
-                            else -> 3
-                        }
-                        when (mode) {
-                            5 -> if (latestSwipeDown?.start(ctrl) != true) mode = -1
-                            4 -> {
-                                val ch = kotlinx.coroutines.channels.Channel<Float>(kotlinx.coroutines.channels.Channel.CONFLATED)
-                                if (swipeBack?.startSwipe?.invoke(ch) == true) ride = ch
-                            }
-                            2 -> {
-                                level = volume.fraction()
-                                lastStep = volume.index
-                            }
-                            3 -> {
-                                level = BrightnessControl.current(activity)
-                                lastStep = (level * 10).roundToInt()
-                            }
-                        }
-                        if (mode == -1) return@onDrag
-                    }
-                    if (mode == 1 && ctrl.durationMs <= 0) return@onDrag
-                    change.consume()
-                    when (mode) {
-                        1 -> {
-                            val scale = 90_000f / size.width
-                            seekTarget = (seekTarget + (drag.x * scale).toLong()).coerceIn(0L, ctrl.durationMs)
-                            feedback.seekTargetMs = seekTarget
-                            feedback.seekDeltaMs = seekTarget - seekBase
-                        }
-                        2 -> {
-                            level = (level - drag.y / (size.height * 0.85f)).coerceIn(0f, 1f)
-                            val applied = volume.set(level)
-                            if (applied != lastStep) {
-                                lastStep = applied
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                            }
-                            feedback.level = (if (level <= 0.001f) YoinSymbols.VolumeMute else YoinSymbols.VolumeUp) to level
-                        }
-                        3 -> {
-                            level = (level - drag.y / (size.height * 0.85f)).coerceIn(0.01f, 1f)
-                            BrightnessControl.set(activity, level)
-                            val applied = (level * 10).roundToInt()
-                            if (applied != lastStep) {
-                                lastStep = applied
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                            }
-                            feedback.level = YoinSymbols.Brightness to level
-                        }
-                        5 -> {
-                            travel += drag.y
-                            downVelocity.addPosition(change.uptimeMillis, Offset(0f, travel))
-                            latestSwipeDown?.drag(travel)
-                        }
-                        6 -> {
-                            val was = -travel >= exitDistance
-                            travel += drag.y
-                            downVelocity.addPosition(change.uptimeMillis, Offset(0f, travel))
-                            // One tick each way across the line, so the finger knows a lift enters.
-                            if (was != (-travel >= exitDistance)) {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            }
-                        }
-                        4 -> {
-                            val was = travel >= exitDistance
-                            travel += drag.y
-                            ride?.trySend(travel.coerceAtLeast(0f) / (size.height * SwipeRideFraction))
-                            // One tick each way across the line, so the finger knows a lift exits.
-                            if (was != (travel >= exitDistance)) {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                            }
-                        }
-                    }
-                }
-                var ended = false
-                try {
-                    onDrag(press.change, press.overSlop)
-                    ended = drag(press.change.id) { c -> onDrag(c, if (minimal) Offset(c.positionChange().x, 0f) else c.positionChange()) }
-                } finally {
-                    if (ended && mode == 1 && ctrl.durationMs > 0 && feedback.seekTargetMs != null) {
-                        ctrl.seekTo(seekTarget)
-                        haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                    }
-                    val exits = ended && mode == 4 && travel >= exitDistance && latestFullscreen
-                    if (exits) haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    val r = ride
-                    when {
-                        r != null && exits -> r.close()
-                        r != null -> r.close(kotlinx.coroutines.CancellationException("swipe back cancelled"))
-                        exits -> latestSwipeExit?.invoke()
-                    }
-                    if (mode == 6 && ended && !latestFullscreen) {
-                        // Lifted past the line, or flicked up: fullscreen.
-                        val up = -travel
-                        if (up >= exitDistance || (up >= flick && downVelocity.calculateVelocity().y < -flickSpeed)) {
-                            latestSwipeEnter?.invoke()
-                        }
-                    }
-                    if (mode == 5) {
-                        // Lifted: the page decides from the travel and the finger's speed; cut short: back.
-                        if (ended) latestSwipeDown?.end(travel, downVelocity.calculateVelocity().y)
-                        else latestSwipeDown?.end(0f, 0f)
-                    }
-                    feedback.seekTargetMs = null
-                    feedback.level = null
-                }
-            }
-        }
+            },
+            onTogglePlay = togglePlay,
+            onLevelChange = { feedback.level = it },
+            minimal = minimal,
+            onDoubleTapOverride = onDoubleTap,
+            onSwipeExitFullscreen = onSwipeExit,
+            onSwipeEnterFullscreen = onSwipeEnter,
+            startExitRide = swipeBack?.let { sb -> { ch -> sb.startSwipe?.invoke(ch) == true } },
+            seek = seekCallbacks,
+            hold = holdCallbacks,
+        )
 }
-
-/** How far a fullscreen swipe down from the middle travels before lifting it exits fullscreen. */
-private val SwipeExitDistance = 72.dp
-
-/** An inline swipe up shorter than [SwipeExitDistance] still enters fullscreen past this, if quick. */
-private val SwipeFlickDistance = 24.dp
-
-/** How fast that short swipe up has to leave the finger. */
-private val SwipeFlickSpeed = 800.dp
-
-/** The share of the picture's height a swipe travels for the back ride's full progress. */
-private const val SwipeRideFraction = 0.45f
 
 /** What the controls do; one set of callbacks for the inline and the fullscreen layout. */
 internal class ChromeActions(
@@ -1025,38 +829,16 @@ internal fun FullscreenBottomBar(
 /** Fullscreen lock, at the start edge. */
 @Composable
 internal fun LockButton(ui: PlayerChromeState, visible: Boolean, turned: Boolean, modifier: Modifier = Modifier) {
-    val haptics = LocalHapticFeedback.current
-    AnimatedVisibility(
+    PlayerLockButton(
+        locked = ui.locked,
         visible = visible,
-        enter = fadeIn(YoinMotion.defaultEffectsSpec()) + scaleIn(YoinMotion.fastSpatialSpec(), initialScale = 0.7f),
-        exit = fadeOut(YoinMotion.defaultEffectsSpec()) + scaleOut(YoinMotion.fastSpatialSpec(), targetScale = 0.7f),
-        modifier = modifier
-            .then(if (turned) Modifier else Modifier.windowInsetsPadding(WindowInsets.displayCutout))
-            .padding(start = 16.dp),
-    ) {
-        val locked = ui.locked
-        val lockContainer by animateColorAsState(
-            if (locked) MaterialTheme.colorScheme.primary else CornerPlate,
-            YoinMotion.defaultEffectsSpec(),
-            label = "lockContainer",
-        )
-        val lockContent by animateColorAsState(
-            if (locked) MaterialTheme.colorScheme.onPrimary else OnVideo,
-            YoinMotion.defaultEffectsSpec(),
-            label = "lockContent",
-        )
-        FilledIconButton(
-            onClick = {
-                ui.locked = !ui.locked
-                haptics.performHapticFeedback(if (ui.locked) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                ui.poke()
-            },
-            shapes = IconButtonDefaults.shapes(),
-            colors = IconButtonDefaults.filledIconButtonColors(containerColor = lockContainer, contentColor = lockContent),
-        ) {
-            Icon(YoinSymbols.Lock, contentDescription = if (locked) "解锁" else "锁定")
-        }
-    }
+        turned = turned,
+        onToggle = {
+            ui.locked = !ui.locked
+            ui.poke()
+        },
+        modifier = modifier,
+    )
 }
 
 /**
@@ -1234,38 +1016,12 @@ internal fun GestureFeedbackLayer(ctrl: PiliPlayerController, feedback: GestureF
         }
 
         // Volume / brightness level.
-        AnimatedVisibility(
+        PlayerLevelHud(
+            level = feedback.level,
             visible = feedback.level != null,
-            enter = fadeIn(YoinMotion.fastEffectsSpec()) + slideInVertically(YoinMotion.fastSpatialSpec()) { -it / 2 },
-            exit = fadeOut(YoinMotion.fastEffectsSpec()) + slideOutVertically(YoinMotion.fastSpatialSpec()) { -it / 2 },
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp),
-        ) {
-            val (icon, value) = feedback.level ?: (YoinSymbols.VolumeUp to 0f)
-            Surface(
-                shape = YoinShapeTokens.Full,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
-                    LinearWavyProgressIndicator(
-                        progress = { value },
-                        modifier = Modifier.width(120.dp),
-                        amplitude = { 0f },
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        "${(value * 100).roundToInt()}",
-                        style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-                        modifier = Modifier.widthIn(min = 28.dp),
-                    )
-                }
-            }
-        }
+            insets = false,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
 
         // Hold to speed up: the speed pill in the middle while the finger is down.
         HoldSpeedPill(ctrl, feedback, big = big, modifier = Modifier.align(Alignment.Center))
@@ -1331,17 +1087,4 @@ internal fun PlayerErrorPanel(message: String, onRetry: () -> Unit, modifier: Mo
     }
 }
 
-/**
- * A swipe down on the inline picture leaves the page, YouTube style (the video page provides it):
- * the page follows the finger and either goes (into the mini bar when 继续播放 keeps the video)
- * or settles back.
- */
-internal interface PictureSwipeDown {
-    /** The swipe began; false: nothing to leave to, the drag is ignored. */
-    fun start(ctrl: PiliPlayerController): Boolean
-    fun drag(dy: Float)
-    /** Released after [dy] px at [vy] px/s (0, 0: cancelled). */
-    fun end(dy: Float, vy: Float)
-}
 
-internal val LocalPictureSwipeDown = androidx.compose.runtime.staticCompositionLocalOf<PictureSwipeDown?> { null }

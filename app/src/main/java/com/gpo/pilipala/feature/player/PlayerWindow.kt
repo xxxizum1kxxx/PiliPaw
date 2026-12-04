@@ -5,8 +5,11 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.util.Rational
 import android.view.OrientationEventListener
@@ -36,6 +39,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -326,23 +330,66 @@ internal class VolumeControl(context: Context) {
     }
 }
 
+internal const val MinLinearBrightness = 0.004f
+internal const val BrightnessGamma = 2.2f
+
+internal fun perceptualToLinear(perceptual: Float): Float {
+    val u = perceptual.coerceIn(0f, 1f)
+    return MinLinearBrightness + (1f - MinLinearBrightness) * u.toDouble().pow(BrightnessGamma.toDouble()).toFloat()
+}
+
+internal fun linearToPerceptual(linear: Float): Float {
+    val norm = ((linear - MinLinearBrightness) / (1f - MinLinearBrightness)).coerceIn(0f, 1f)
+    return norm.toDouble().pow(1.0 / BrightnessGamma.toDouble()).toFloat()
+}
+
+internal fun normalizeSystemBrightnessInt(raw: Int, maxSetting: Int? = null): Float {
+    if (raw <= 0) return 0f
+    if (maxSetting != null && maxSetting >= raw && maxSetting > 0) {
+        return (raw.toFloat() / maxSetting).coerceIn(0f, 1f)
+    }
+    val scale = when {
+        raw <= 255 -> 255f
+        raw <= 1023 -> 1023f
+        raw <= 2047 -> 2047f
+        raw <= 4095 -> 4095f
+        else -> raw.toFloat()
+    }
+    return (raw / scale).coerceIn(0f, 1f)
+}
+
 /** Window brightness override (does not touch the system setting). */
 internal object BrightnessControl {
-    fun current(activity: Activity?): Float {
-        activity ?: return 0.5f
-        val own = activity.window.attributes.screenBrightness
-        if (own >= 0f) return own
+    private fun readSystemLinear(activity: Activity): Float {
+        runCatching {
+            Settings.System.getFloat(activity.contentResolver, "screen_brightness_float")
+        }.getOrNull()?.let { f ->
+            if (f.isFinite() && f in 0f..1f) return f
+        }
         return runCatching {
-            Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
-        }.getOrDefault(0.5f)
+            val raw = Settings.System.getInt(activity.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+            val maxId = activity.resources.getIdentifier("config_screenBrightnessSettingMaximum", "integer", "android")
+            val maxSetting = if (maxId > 0) runCatching { activity.resources.getInteger(maxId) }.getOrNull() else null
+            normalizeSystemBrightnessInt(raw, maxSetting)
+        }.getOrDefault(0.25f)
     }
 
-    fun set(activity: Activity?, value: Float) {
+    fun currentPerceptual(activity: Activity?): Float {
+        activity ?: return 0.5f
+        val own = activity.window.attributes.screenBrightness
+        return if (own >= 0f) linearToPerceptual(own) else linearToPerceptual(readSystemLinear(activity))
+    }
+
+    fun setPerceptual(activity: Activity?, perceptual: Float) {
         activity ?: return
         val attrs = activity.window.attributes
-        attrs.screenBrightness = value.coerceIn(0.01f, 1f)
+        attrs.screenBrightness = perceptualToLinear(perceptual).coerceIn(MinLinearBrightness, 1f)
         activity.window.attributes = attrs
     }
+
+    fun current(activity: Activity?): Float = currentPerceptual(activity)
+
+    fun set(activity: Activity?, value: Float) = setPerceptual(activity, value)
 
     fun reset(activity: Activity?) {
         activity ?: return
@@ -350,5 +397,35 @@ internal object BrightnessControl {
         if (attrs.screenBrightness < 0f) return
         attrs.screenBrightness = -1f
         activity.window.attributes = attrs
+    }
+}
+
+/**
+ * Yields window brightness override back to the OS whenever the user changes system
+ * brightness or auto-brightness in quick settings, and resets on leave.
+ */
+@Composable
+internal fun SystemBrightnessSyncEffect(activity: Activity?) {
+    DisposableEffect(activity) {
+        if (activity == null) return@DisposableEffect onDispose { }
+        val resolver = activity.contentResolver
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                BrightnessControl.reset(activity)
+            }
+        }
+        listOf(
+            Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS),
+            Settings.System.getUriFor(Settings.System.SCREEN_BRIGHTNESS_MODE),
+            Settings.System.getUriFor("screen_brightness_float"),
+        ).forEach { uri ->
+            if (uri != null) {
+                runCatching { resolver.registerContentObserver(uri, false, observer) }
+            }
+        }
+        onDispose {
+            runCatching { resolver.unregisterContentObserver(observer) }
+            BrightnessControl.reset(activity)
+        }
     }
 }

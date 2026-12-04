@@ -42,6 +42,9 @@ import androidx.compose.ui.util.lerp
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.pilipala.ui.theme.YoinMotionRole
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.consumeAsFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
@@ -82,6 +85,11 @@ internal class LiveBackState {
 
     /** Set by the fullscreen view: a software-turned picture exits without following the finger. */
     internal var turned: Boolean = false
+
+    val busy: Boolean get() = progress.value != 0f || settle.value != 0f
+
+    /** Started by the surface swipe-down gesture; closing commits, cancelling springs back. */
+    internal var startSwipe: ((kotlinx.coroutines.channels.Channel<Float>) -> Boolean)? = null
 
     /** The 16:9 picture box inside the fullscreen frame, and where the gesture draws it now. */
     fun poseNow(): Rect? {
@@ -200,11 +208,11 @@ internal fun LiveFullscreenBackHandler(
     val latestWindow by rememberUpdatedState(window)
     val landSpec = YoinMotion.defaultSpatialSpec<Float>(YoinMotionRole.Standard)
     val cancelSpec = YoinMotion.defaultSpatialSpec<Float>(YoinMotionRole.Standard)
-    PredictiveBackHandler(enabled = enabled) { events ->
+    suspend fun ride(events: Flow<Float>) {
         if (st.turned) {
             events.collect { }
             latestExit()
-            return@PredictiveBackHandler
+            return
         }
         // The inline slot counts only in the window it was measured in (a phone turns back).
         val inline = st.inline?.takeIf { st.inlineWindow == latestWindow() && it.width > 1f }
@@ -212,8 +220,8 @@ internal fun LiveFullscreenBackHandler(
         st.targetRadius = if (inline != null) st.inlineRadius else with(density) { LiveCardRadius.toPx() }
         var moved = false
         try {
-            events.collect { e ->
-                val g = YoinMotion.backGestureEasing.transform(e.progress.coerceIn(0f, 1f))
+            events.collect { raw ->
+                val g = YoinMotion.backGestureEasing.transform(raw.coerceIn(0f, 1f))
                 if (g > 0f) moved = true
                 st.progress.snapTo(g)
             }
@@ -224,7 +232,7 @@ internal fun LiveFullscreenBackHandler(
         if (!moved) {
             st.progress.snapTo(0f)
             latestExit()
-            return@PredictiveBackHandler
+            return
         }
         val pose = if (inline != null) st.poseNow() else null
         if (pose != null) {
@@ -240,6 +248,21 @@ internal fun LiveFullscreenBackHandler(
                 st.release = null
             }
         }
+    }
+    PredictiveBackHandler(enabled = enabled) { events ->
+        ride(events.map { it.progress })
+    }
+    val latestEnabled by rememberUpdatedState(enabled)
+    androidx.compose.runtime.DisposableEffect(st) {
+        st.startSwipe = { channel ->
+            if (latestEnabled && !st.busy && !st.turned) {
+                scope.launch { ride(channel.consumeAsFlow()) }
+                true
+            } else {
+                false
+            }
+        }
+        onDispose { st.startSwipe = null }
     }
 }
 

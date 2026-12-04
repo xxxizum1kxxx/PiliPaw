@@ -7,6 +7,7 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.RequiresApi
 import androidx.annotation.ChecksSdkIntAtLeast
@@ -39,6 +40,31 @@ class RichHaptics internal constructor(
     private val fallback: HapticFeedback,
 ) {
     private val hasVibrator: Boolean = runCatching { vibrator?.hasVibrator() == true }.getOrDefault(false)
+    private var lastTickUptimeMs = 0L
+
+    /** Light ratchet tick for continuous drags, rate-limited so fast swipes stay crisp. */
+    fun scrubTick(minIntervalMs: Long = 20L) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastTickUptimeMs < minIntervalMs) return
+        lastTickUptimeMs = now
+        compose(fallback = HapticFeedbackType.SegmentFrequentTick) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                supports(VibrationEffect.Composition.PRIMITIVE_LOW_TICK)
+            ) {
+                at(0, VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.55f)
+            } else {
+                at(0, VibrationEffect.Composition.PRIMITIVE_TICK, 0.4f)
+            }
+        }
+    }
+
+    /** Crisp stop bump when a continuous drag hits 0% or 100%. */
+    fun boundaryBump() {
+        lastTickUptimeMs = SystemClock.uptimeMillis()
+        compose(fallback = HapticFeedbackType.GestureThresholdActivate) {
+            at(0, VibrationEffect.Composition.PRIMITIVE_CLICK, 0.65f)
+        }
+    }
 
     /** A rising hum while a finger holds a charge; [cancel] stops it if the hold ends early. */
     fun charge() {

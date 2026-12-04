@@ -55,6 +55,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -194,9 +195,7 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
 
     FullscreenEffect(fullscreen, portrait = vm.isPortraitStream)
     DarkStatusBarEffect(enabled = !fullscreen && wc != WidthClass.Expanded)
-    DisposableEffect(activity) {
-        onDispose { com.gpo.pilipala.feature.player.BrightnessControl.reset(activity) }
-    }
+    com.gpo.pilipala.feature.player.SystemBrightnessSyncEffect(activity)
     // Fullscreen back follows the finger toward the inline slot (LiveFullscreenBack.kt).
     val back = remember { LiveBackState() }
     val windowInfo = LocalWindowInfo.current
@@ -261,11 +260,14 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
     val heroSlot = Modifier.onGloballyPositioned { if (transitions?.backIdle != false) heroRect[0] = it.boundsInWindow() }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.resumeFromBackground() }
 
-    ExpressivePageBackground(
-        Modifier.fillMaxSize(),
-        belowPlayer = wc != WidthClass.Expanded,
-        animated = !pip && !fullscreen,
+    CompositionLocalProvider(
+        com.gpo.pilipala.feature.player.LocalPictureSwipeDown provides com.gpo.pilipala.feature.player.rememberSurfaceSwipeDown(),
     ) {
+        ExpressivePageBackground(
+            Modifier.fillMaxSize(),
+            belowPlayer = wc != WidthClass.Expanded,
+            animated = !pip && !fullscreen,
+        ) {
         if (vm.info == null && vm.infoError != null) {
             Column(Modifier.fillMaxSize()) {
                 PiliTopBar(route.title.ifEmpty { "直播间" })
@@ -330,6 +332,7 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
                 }
                 InputBar(vm, Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)))
             }
+        }
         }
     }
 }

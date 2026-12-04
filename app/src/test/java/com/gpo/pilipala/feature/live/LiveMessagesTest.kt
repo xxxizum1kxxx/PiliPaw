@@ -2,6 +2,9 @@ package com.gpo.pilipala.feature.live
 
 import com.gpo.pilipala.core.net.BiliJson
 import com.gpo.pilipala.core.net.asObj
+import com.gpo.pilipala.feature.player.isPlayerGestureEdge
+import com.gpo.pilipala.feature.player.isVolumeSide
+import com.gpo.pilipala.feature.player.stepDraggedLevel
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -144,25 +147,26 @@ class LiveMessagesTest {
     @Test
     fun gestureEdgeSideAndLevelClamp() {
         // Inline ignores edges.
-        assertFalse(isLiveGestureEdge(5f, 5f, 1000, 600, edgePx = 40f, fullscreen = false, turned = false))
-        // Unturned fullscreen guards top and bottom edges.
-        assertTrue(isLiveGestureEdge(500f, 20f, 1000, 600, edgePx = 40f, fullscreen = true, turned = false))
-        assertTrue(isLiveGestureEdge(500f, 580f, 1000, 600, edgePx = 40f, fullscreen = true, turned = false))
-        assertFalse(isLiveGestureEdge(20f, 300f, 1000, 600, edgePx = 40f, fullscreen = true, turned = false))
-        // Turned fullscreen guards physical bar edges (local left and right).
-        assertTrue(isLiveGestureEdge(20f, 300f, 1000, 600, edgePx = 40f, fullscreen = true, turned = true))
-        assertTrue(isLiveGestureEdge(980f, 300f, 1000, 600, edgePx = 40f, fullscreen = true, turned = true))
-        assertFalse(isLiveGestureEdge(500f, 20f, 1000, 600, edgePx = 40f, fullscreen = true, turned = true))
+        assertFalse(isPlayerGestureEdge(5f, 5f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = false, turned = false))
+        // Unturned fullscreen guards top/bottom bar edges and left/right back edges.
+        assertTrue(isPlayerGestureEdge(500f, 20f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = false))
+        assertTrue(isPlayerGestureEdge(500f, 580f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = false))
+        assertTrue(isPlayerGestureEdge(10f, 300f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = false))
+        assertFalse(isPlayerGestureEdge(50f, 300f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = false))
+        // Turned fullscreen guards physical bar edges (local left and right) and physical side edges (local top and bottom).
+        assertTrue(isPlayerGestureEdge(20f, 300f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = true))
+        assertTrue(isPlayerGestureEdge(980f, 300f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = true))
+        assertTrue(isPlayerGestureEdge(500f, 10f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = true))
+        assertFalse(isPlayerGestureEdge(500f, 40f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = true))
 
         // Left half = brightness, right half = volume.
-        assertFalse(isLiveVolumeSide(250f, 1000))
-        assertFalse(isLiveVolumeSide(500f, 1000))
-        assertTrue(isLiveVolumeSide(501f, 1000))
+        assertFalse(isVolumeSide(250f, 1000))
+        assertFalse(isVolumeSide(500f, 1000))
+        assertTrue(isVolumeSide(501f, 1000))
 
-        // Drag up (negative dy) increases level; drag down decreases and clamps.
-        assertEquals(0.7f, adjustLiveLevel(0.5f, dragY = -170f, height = 1000, min = 0f), 0.001f)
-        assertEquals(0.01f, adjustLiveLevel(0.1f, dragY = 500f, height = 1000, min = 0.01f), 0.001f)
-        assertEquals(0f, adjustLiveLevel(0.1f, dragY = 500f, height = 1000, min = 0f), 0.001f)
-        assertEquals(1f, adjustLiveLevel(0.9f, dragY = -500f, height = 1000, min = 0.01f), 0.001f)
+        // Drag up (negative dy) increases level; drag down decreases and clamps 0..1.
+        assertEquals(0.7f, stepDraggedLevel(0.5f, 0f, dragY = -200f, spanPx = 1000f).level, 0.001f)
+        assertEquals(0f, stepDraggedLevel(0.1f, 0f, dragY = 500f, spanPx = 1000f).level, 0.001f)
+        assertEquals(1f, stepDraggedLevel(0.9f, 0f, dragY = -500f, spanPx = 1000f).level, 0.001f)
     }
 }
