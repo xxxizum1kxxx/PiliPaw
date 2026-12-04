@@ -196,62 +196,98 @@ class PlayerGesturesTest {
         assertEquals(1f, swipeEnterChromeAlpha(-0.2f), 1e-6f)
     }
 
+    private fun dragSnap(liveMs: Long = 100_000L) =
+        SeekSnap(carry = true).apply { begin(liveMs, liveMs, captureMs = 2_000L, breakawayMs = 2_800L, durationMs = 600_000L) }
+
     @Test
     fun seekSnapFirstExcursionIsFreeEvenWithinTwoSeconds() {
+        val snap = dragSnap()
         // Not armed yet: a +1.5 s nudge (inside the 2 s capture) stays a real seek target.
-        val nudge = stepSeekSnap(
-            snapped = false,
-            armed = false,
-            prevTargetMs = 100_000L,
-            targetMs = 101_500L,
-            liveMs = 100_000L,
-            captureMs = 2_000L,
-            breakawayMs = 2_800L,
-        )
-        assertFalse(nudge.snapped)
-        assertFalse(nudge.armed)
-        assertEquals(0, nudge.transition)
-
-        // Easing back to +0.5 s inside the first excursion: still free (no snap before arming).
-        val back = stepSeekSnap(false, nudge.armed, 101_500L, 100_500L, 100_000L, 2_000L, 2_800L)
-        assertFalse(back.snapped)
-        assertEquals(0, back.transition)
-
-        // Reaching 2 s away arms the snap.
-        val out = stepSeekSnap(false, back.armed, 100_500L, 102_000L, 100_000L, 2_000L, 2_800L)
-        assertFalse(out.snapped)
-        assertTrue(out.armed)
+        assertEquals(SnapNone, snap.move(101_500L, liveMs = 100_000L))
+        assertFalse(snap.snapped)
+        assertFalse(snap.armed)
+        // Easing back to +0.5 s inside the first excursion: still free.
+        assertEquals(SnapNone, snap.move(100_500L, liveMs = 100_000L))
+        assertFalse(snap.snapped)
+        assertEquals(100_500L, snap.targetMs)
+        // Reaching 2 s away arms it.
+        snap.move(102_000L, liveMs = 100_000L)
+        assertTrue(snap.armed)
+        assertFalse(snap.snapped)
     }
 
     @Test
     fun seekSnapCatchesLiveUnderTwoSecondsOnTheWayBackAndLetsGoPastHysteresis() {
-        // Armed at +5 s, dragging back to +1.9 s (< 2 s) snaps the playing position onto the target.
-        val caught = stepSeekSnap(false, true, 105_000L, 101_900L, 100_000L, 2_000L, 2_800L)
-        assertTrue(caught.snapped)
-        assertEquals(-1, caught.transition)
-
+        val snap = dragSnap()
+        snap.move(105_000L, liveMs = 100_000L)
         // Exactly 2 s back is not yet "under 2 s".
-        val edge = stepSeekSnap(false, true, 105_000L, 102_000L, 100_000L, 2_000L, 2_800L)
-        assertFalse(edge.snapped)
+        assertEquals(SnapNone, snap.move(102_000L, liveMs = 100_000L))
+        // +1.9 s: the playing position snaps onto the target, which stays where the finger put it.
+        assertEquals(SnapCaught, snap.move(101_900L, liveMs = 100_000L))
+        assertTrue(snap.snapped)
+        assertEquals(1_900L, snap.offsetMs)
+        assertEquals(101_900L, snap.targetAt(100_000L))
+        // Finger travel up to the breakaway keeps it snapped.
+        assertEquals(SnapNone, snap.move(102_700L, liveMs = 100_000L))
+        assertTrue(snap.snapped)
+        // Past it, it lets go and the target is a seek again.
+        assertEquals(SnapReleased, snap.move(102_900L, liveMs = 100_000L))
+        assertFalse(snap.snapped)
+        assertEquals(102_900L, snap.targetMs)
 
-        // While snapped the target keeps following the finger; up to the breakaway it stays snapped.
-        val hold = stepSeekSnap(true, true, 101_900L, 102_700L, 100_000L, 2_000L, 2_800L)
-        assertTrue(hold.snapped)
-        assertEquals(0, hold.transition)
+        // A fast flick straight across the playing position snaps too.
+        val flick = dragSnap()
+        flick.move(104_000L, liveMs = 100_000L)
+        assertEquals(SnapCaught, flick.move(97_500L, liveMs = 100_000L))
+    }
 
-        // Past the breakaway it lets go.
-        val gone = stepSeekSnap(true, true, 102_700L, 102_900L, 100_000L, 2_000L, 2_800L)
-        assertFalse(gone.snapped)
-        assertEquals(1, gone.transition)
+    @Test
+    fun seekSnapCatchesPlaybackRunningUpToAHeldTargetAndCarriesIt() {
+        // Dragged to +5 s, then held still while the video plays on.
+        val snap = dragSnap()
+        snap.move(105_000L, liveMs = 100_000L)
+        var live = 100_000L
+        var caughtAt = -1L
+        while (live < 106_000L) {
+            live += 16L
+            if (snap.tick(live) == SnapCaught) {
+                caughtAt = live
+                break
+            }
+        }
+        // Caught as playback comes within 2 s, never reaching "+1 s then -1 s".
+        assertTrue(caughtAt in 103_000L..103_100L)
+        assertTrue(snap.snapped)
+        // While snapped the target travels with playback: it can never fall behind into a rewind.
+        repeat(400) { live += 16L; assertEquals(SnapNone, snap.tick(live)) }
+        assertTrue(snap.snapped)
+        assertEquals(live + snap.offsetMs, snap.targetAt(live))
+        assertTrue(snap.targetAt(live) > live)
+    }
 
-        // A fast flick straight across the playing position still snaps.
-        val crossed = stepSeekSnap(false, true, 104_000L, 97_500L, 100_000L, 2_000L, 2_800L)
-        assertTrue(crossed.snapped)
-        assertEquals(-1, crossed.transition)
+    @Test
+    fun seekSnapCatchesPlaybackPassingAnUnarmedNudge() {
+        // A +1 s nudge held still: not armed, but playback running into it still snaps.
+        val snap = dragSnap()
+        snap.move(101_000L, liveMs = 100_000L)
+        var live = 100_000L
+        var step = SnapNone
+        while (step == SnapNone && live < 102_000L) {
+            live += 16L
+            step = snap.tick(live)
+        }
+        assertEquals(SnapCaught, step)
+        assertTrue(live in 101_000L..101_016L)
+    }
 
-        // Moving away (not approaching) inside the zone does not snap.
-        val away = stepSeekSnap(false, true, 101_000L, 101_500L, 100_000L, 2_000L, 2_800L)
-        assertFalse(away.snapped)
+    @Test
+    fun barSnapKeepsTheTargetUnderTheFinger() {
+        val bar = SeekSnap(carry = false).apply { begin(100_000L, 105_000L, 2_000L, 2_800L, 600_000L) }
+        assertTrue(bar.armed)
+        assertEquals(SnapCaught, bar.move(101_500L, liveMs = 100_000L))
+        // Playback moves on while snapped: the target stays where the finger is.
+        bar.tick(103_000L)
+        assertEquals(101_500L, bar.targetAt(103_000L))
     }
 
     @Test

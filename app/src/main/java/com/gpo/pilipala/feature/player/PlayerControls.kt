@@ -90,7 +90,12 @@ internal class GestureFeedback {
     var seekTargetMs by mutableStateOf<Long?>(null)
     val seekActive: Boolean get() = seekTargetMs != null
     var seekSnapped by mutableStateOf(false)
-    var seekWellFraction by mutableFloatStateOf(0f)
+
+    /** While snapped: target minus playing position (the target travels with playback). */
+    var seekSnapOffsetMs by mutableLongStateOf(0L)
+
+    /** The drag target at playing position [liveMs] (it rides along with playback while snapped). */
+    fun seekTargetAt(liveMs: Long): Long? = seekTargetMs?.let { if (seekSnapped) liveMs + seekSnapOffsetMs else it }
     var seekTransitionSeq by mutableIntStateOf(0)
     var seekTransitionDir by mutableIntStateOf(0)
     var level by mutableStateOf<LevelHudState?>(null)
@@ -259,10 +264,10 @@ internal fun Modifier.playerGestures(
             durationMs = { ctrl.durationMs },
             exactPositionMs = { ctrl.exactPositionMs() },
             chapterAt = { ms -> ctrl.chapters.at(ms) },
-            onPreview = { target, snapped, wellFrac, transition ->
+            onPreview = { target, snapped, offset, transition ->
                 feedback.seekTargetMs = target
                 feedback.seekSnapped = snapped
-                feedback.seekWellFraction = wellFrac
+                feedback.seekSnapOffsetMs = offset
                 if (transition != 0) {
                     feedback.seekTransitionDir = transition
                     feedback.seekTransitionSeq++
@@ -271,7 +276,7 @@ internal fun Modifier.playerGestures(
             onClear = {
                 feedback.seekTargetMs = null
                 feedback.seekSnapped = false
-                feedback.seekWellFraction = 0f
+                feedback.seekSnapOffsetMs = 0L
             },
             onCommit = { target -> ctrl.seekTo(target) },
             doubleTapActive = { feedback.skip.active() },

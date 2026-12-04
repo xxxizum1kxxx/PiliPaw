@@ -81,6 +81,7 @@ import com.gpo.pilipala.ui.theme.YoinShapeTokens
 import com.gpo.pilipala.ui.theme.rememberRichHaptics
 import com.gpo.pilipala.ui.theme.withTabularFigures
 import com.gpo.yoin.symbols.YoinSymbols
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -329,7 +330,7 @@ internal fun PlayerSeekBar(
             val l = (live.value.toFloat() / d).coerceIn(0f, 1f)
             val target = when {
                 scrub.fraction != null -> scrub.fraction ?: l
-                feedback?.seekActive == true -> ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+                feedback?.seekActive == true -> ((feedback.seekTargetAt(live.value) ?: live.value).toFloat() / d).coerceIn(0f, 1f)
                 else -> l
             }
             if (snapped) target else l
@@ -339,6 +340,23 @@ internal fun PlayerSeekBar(
     )
     val lastTargetFrac = remember { floatArrayOf(0f) }
     val lastSnapped = remember { booleanArrayOf(false) }
+
+    // Pressing the bar: the target stays under the finger; playback running up to it snaps too.
+    val barSnap = remember { SeekSnap(carry = false) }
+    LaunchedEffect(barSnap) {
+        snapshotFlow { pressed }.collectLatest { down ->
+            if (!down) return@collectLatest
+            while (true) {
+                withFrameMillis { }
+                val step = barSnap.tick(ctrl.exactPositionMs())
+                if (step == SnapNone) continue
+                if (step == SnapCaught) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                scrub.snappedToLive = barSnap.snapped
+                scrub.transitionDir = step
+                scrub.transitionSeq++
+            }
+        }
+    }
 
     Box(
         modifier
@@ -363,8 +381,13 @@ internal fun PlayerSeekBar(
                     val breakawayMs = captureMs + (hysteresisPx * duration / wPx).toLong()
                     var f = at(down.position.x)
                     // Pressed away from the playhead: coming back to it snaps; pressed on it: the first nudge is free.
-                    var isSnapped = false
-                    var armed = abs((f * duration).toLong() - ctrl.exactPositionMs()) >= captureMs
+                    barSnap.begin(
+                        liveMs = ctrl.exactPositionMs(),
+                        targetMs = (f * duration).toLong(),
+                        captureMs = captureMs,
+                        breakawayMs = breakawayMs,
+                        durationMs = duration,
+                    )
                     pressed = true
                     scrub.fraction = f
                     scrub.snappedToLive = false
@@ -382,31 +405,20 @@ internal fun PlayerSeekBar(
                                 committed = true
                                 break
                             }
-                            val nextF = at(change.position.x)
+                            f = at(change.position.x)
                             change.consume()
-                            val step = stepSeekSnap(
-                                snapped = isSnapped,
-                                armed = armed,
-                                prevTargetMs = (f * duration).toLong(),
-                                targetMs = (nextF * duration).toLong(),
-                                liveMs = ctrl.exactPositionMs(),
-                                captureMs = captureMs,
-                                breakawayMs = breakawayMs,
-                            )
-                            f = nextF
-                            isSnapped = step.snapped
-                            armed = step.armed
-                            if (step.transition > 0) {
+                            val step = barSnap.move((f * duration).toLong(), ctrl.exactPositionMs())
+                            if (step == SnapReleased) {
                                 rich.scrubTick()
-                                scrub.transitionDir = step.transition
+                                scrub.transitionDir = step
                                 scrub.transitionSeq++
-                            } else if (step.transition < 0) {
+                            } else if (step == SnapCaught) {
                                 haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                                scrub.transitionDir = step.transition
+                                scrub.transitionDir = step
                                 scrub.transitionSeq++
                             }
                             scrub.fraction = f
-                            scrub.snappedToLive = isSnapped
+                            scrub.snappedToLive = barSnap.snapped
                             val chapter = latestChapters.at((f * duration).toLong())
                             if (chapter != lastChapter) {
                                 lastChapter = chapter
@@ -415,7 +427,7 @@ internal fun PlayerSeekBar(
                             latestPoke()
                         }
                     } finally {
-                        if (committed && !isSnapped) {
+                        if (committed && !barSnap.snapped) {
                             ctrl.seekTo((f * duration).toLong())
                             haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                         }
@@ -460,7 +472,7 @@ internal fun PlayerSeekBar(
                 // The target follows the finger; while snapped the live position rides onto it.
                 val target = when {
                     scrub.fraction != null -> scrub.fraction ?: liveFrac
-                    feedback?.seekActive == true -> ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+                    feedback?.seekActive == true -> ((feedback.seekTargetAt(live.value) ?: live.value).toFloat() / d).coerceIn(0f, 1f)
                     else -> liveFrac
                 }
                 liveDrawn = ((if (snapped) target else liveFrac) + springVisual.residual.value).coerceIn(0f, 1f)
@@ -699,7 +711,7 @@ internal fun ProgressHairline(
             // The live position springs: onto the target while snapped, back home when it lets go.
             val d = duration.coerceAtLeast(1L)
             val l = (live.value.toFloat() / d).coerceIn(0f, 1f)
-            if (feedback.seekSnapped) ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f) else l
+            if (feedback.seekSnapped) ((feedback.seekTargetAt(live.value) ?: live.value).toFloat() / d).coerceIn(0f, 1f) else l
         },
         transitionSeq = feedback.seekTransitionSeq,
         transitionDir = feedback.seekTransitionDir,
@@ -767,7 +779,7 @@ internal fun ProgressHairline(
             val activeNow = feedback.seekActive
             var liveDrawn = liveFrac
             val visualFrac: Float? = if (activeNow) {
-                val target = ((feedback.seekTargetMs ?: live.value).toFloat() / d).coerceIn(0f, 1f)
+                val target = ((feedback.seekTargetAt(live.value) ?: live.value).toFloat() / d).coerceIn(0f, 1f)
                 liveDrawn = ((if (feedback.seekSnapped) target else liveFrac) + springVisual.residual.value).coerceIn(0f, 1f)
                 springVisual.lastVisualFrac = liveDrawn
                 lastTargetFrac[0] = target

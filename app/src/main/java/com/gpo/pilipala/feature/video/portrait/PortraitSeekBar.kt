@@ -41,15 +41,19 @@ import com.gpo.pilipala.feature.player.BiliPlayerState
 import com.gpo.pilipala.feature.player.MinimalSeekPillCard
 import com.gpo.pilipala.feature.player.PiliPlayerController
 import com.gpo.pilipala.feature.player.SeekHysteresisDp
+import com.gpo.pilipala.feature.player.SeekSnap
+import com.gpo.pilipala.feature.player.SnapCaught
+import com.gpo.pilipala.feature.player.SnapNone
+import com.gpo.pilipala.feature.player.SnapReleased
 import com.gpo.pilipala.feature.player.VideoInk
 import com.gpo.pilipala.feature.player.drawSeekTrack
 import com.gpo.pilipala.feature.player.rememberDualTrackColors
 import com.gpo.pilipala.feature.player.rememberSpringSeekVisual
-import com.gpo.pilipala.feature.player.stepSeekSnap
 import com.gpo.pilipala.feature.player.trackSeekCaptureMs
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.pilipala.ui.theme.YoinMotionRole
 import com.gpo.pilipala.ui.theme.rememberRichHaptics
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 
 /** Touch zone of the seek bar (the bar itself is a 2dp line at its bottom). */
@@ -123,6 +127,23 @@ internal fun ImmersiveSeekBar(
     val lastSnapped = remember { booleanArrayOf(false) }
     val dualColors = rememberDualTrackColors(VideoInk)
 
+    // The target stays under the finger; playback running up to it snaps too.
+    val barSnap = remember { SeekSnap(carry = false) }
+    LaunchedEffect(barSnap) {
+        snapshotFlow { scrubbing }.collectLatest { on ->
+            if (!on) return@collectLatest
+            while (true) {
+                withFrameMillis { }
+                val step = barSnap.tick(ctrl?.exactPositionMs() ?: state.positionMs)
+                if (step == SnapNone) continue
+                if (step == SnapCaught) haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                snappedToLive = barSnap.snapped
+                transitionDir = step
+                transitionSeq++
+            }
+        }
+    }
+
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         AnimatedVisibility(
             visible = scrubbing,
@@ -158,8 +179,6 @@ internal fun ImmersiveSeekBar(
                         val slop = viewConfiguration.touchSlop
                         pressed = true
                         var fraction = fractionAt(down.position.x)
-                        var isSnapped = false
-                        var armed = false
                         var dragging = false
                         var cancelled = false
                         while (true) {
@@ -175,46 +194,40 @@ internal fun ImmersiveSeekBar(
                                 }
                                 if (abs(dx) > slop) {
                                     dragging = true
-                                    scrubbing = true
                                     fraction = fractionAt(change.position.x)
                                     // Started away from the playhead: coming back to it snaps; on it: the first nudge is free.
-                                    armed = abs((fraction * dur).toLong() - liveMs()) >= captureMs
-                                    isSnapped = false
+                                    barSnap.begin(
+                                        liveMs = liveMs(),
+                                        targetMs = (fraction * dur).toLong(),
+                                        captureMs = captureMs,
+                                        breakawayMs = breakawayMs,
+                                        durationMs = dur,
+                                    )
                                     scrubFraction = fraction
                                     snappedToLive = false
+                                    scrubbing = true
                                     latestScrubbingChange(true)
                                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                                 }
                             }
                             if (dragging) {
-                                val nextF = fractionAt(change.position.x)
-                                val step = stepSeekSnap(
-                                    snapped = isSnapped,
-                                    armed = armed,
-                                    prevTargetMs = (fraction * dur).toLong(),
-                                    targetMs = (nextF * dur).toLong(),
-                                    liveMs = liveMs(),
-                                    captureMs = captureMs,
-                                    breakawayMs = breakawayMs,
-                                )
-                                fraction = nextF
-                                isSnapped = step.snapped
-                                armed = step.armed
-                                if (step.transition > 0) {
+                                fraction = fractionAt(change.position.x)
+                                val step = barSnap.move((fraction * dur).toLong(), liveMs())
+                                if (step == SnapReleased) {
                                     rich.scrubTick()
-                                    transitionDir = step.transition
+                                    transitionDir = step
                                     transitionSeq++
-                                } else if (step.transition < 0) {
+                                } else if (step == SnapCaught) {
                                     haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                                    transitionDir = step.transition
+                                    transitionDir = step
                                     transitionSeq++
                                 }
                                 scrubFraction = fraction
-                                snappedToLive = isSnapped
+                                snappedToLive = barSnap.snapped
                                 change.consume()
                             }
                         }
-                        if (!cancelled && (!dragging || !isSnapped)) {
+                        if (!cancelled && (!dragging || !barSnap.snapped)) {
                             val target = (fraction * latestDuration).toLong()
                             state.seekTo(target)
                             clock.longValue = target
