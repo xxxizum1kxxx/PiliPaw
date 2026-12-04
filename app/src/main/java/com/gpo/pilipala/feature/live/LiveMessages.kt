@@ -21,7 +21,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /** Turns live websocket commands and history rows into [LiveChat]s. */
 internal object LiveMessages {
 
-    private val emoteCode = Regex("""\[[^\[\]]{1,16}]""")
+    private val emoteCode = Regex("""\[[^\[\]]{1,40}]""")
 
     /** `info` array of a DANMU_MSG. */
     fun danmu(obj: JsonObject, n: Long): LiveChat? {

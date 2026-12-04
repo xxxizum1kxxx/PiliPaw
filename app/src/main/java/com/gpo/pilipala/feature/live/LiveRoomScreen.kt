@@ -194,6 +194,9 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
 
     FullscreenEffect(fullscreen, portrait = vm.isPortraitStream)
     DarkStatusBarEffect(enabled = !fullscreen && wc != WidthClass.Expanded)
+    DisposableEffect(activity) {
+        onDispose { com.gpo.pilipala.feature.player.BrightnessControl.reset(activity) }
+    }
     // Fullscreen back follows the finger toward the inline slot (LiveFullscreenBack.kt).
     val back = remember { LiveBackState() }
     val windowInfo = LocalWindowInfo.current

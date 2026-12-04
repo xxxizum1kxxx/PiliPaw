@@ -546,7 +546,8 @@ internal class LiveRoomViewModel(
         }
         messages.addAll(fresh)
         if (messages.size > 400) messages.removeRange(0, messages.size - 300)
-        _incoming.tryEmit(fresh.filter { it.kind == LiveChatKind.Chat && it.sticker == null })
+        val danmaku = fresh.filter { it.kind == LiveChatKind.Chat }
+        if (danmaku.isNotEmpty()) _incoming.tryEmit(danmaku)
     }
 
     /** Folds a gift into a recent row of the same combo (same sender + gift), bumping its count. */
