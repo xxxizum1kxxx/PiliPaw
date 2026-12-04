@@ -44,6 +44,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -88,6 +89,9 @@ import com.gpo.pilipala.ui.components.seam.seamViewport
 import com.gpo.pilipala.ui.components.useSideRail
 import com.gpo.pilipala.ui.shell.LocalTabReselect
 import com.gpo.yoin.symbols.YoinSymbols
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 internal class FavViewModel(val mid: Long) : ViewModel() {
@@ -127,26 +131,43 @@ internal class FavViewModel(val mid: Long) : ViewModel() {
     }
 
     suspend fun save(editing: FavFolder?, title: String, intro: String, private: Boolean) {
-        val form = mutableMapOf<String, Any?>(
-            "title" to title,
-            "intro" to intro,
-            "privacy" to if (private) 1 else 0,
-            "cover" to (editing?.cover ?: ""),
-        )
-        if (editing != null) {
-            form["media_id"] = editing.id
-            BiliClient.postData("/x/v3/fav/folder/edit", form)
-        } else {
-            BiliClient.postData("/x/v3/fav/folder/add", form)
-        }
-        created.refresh()
+        viewModelScope.async {
+            val form = mutableMapOf<String, Any?>(
+                "title" to title,
+                "intro" to intro,
+                "privacy" to if (private) 1 else 0,
+                "cover" to (editing?.cover ?: ""),
+            )
+            if (editing != null) {
+                form["media_id"] = editing.id
+                BiliClient.postData("/x/v3/fav/folder/edit", form)
+            } else {
+                BiliClient.postData("/x/v3/fav/folder/add", form)
+            }
+            created.refresh()
+        }.await()
     }
 
-    suspend fun delete(folder: FavFolder) {
-        BiliClient.postData("/x/v3/fav/folder/del", mapOf("media_ids" to folder.id, "platform" to "web"))
-        created.update { list -> list.filterNot { it.id == folder.id } }
-    }
+    suspend fun delete(folder: FavFolder) =
+        deleteFavFolder(viewModelScope, created, folder.id) { id ->
+            BiliClient.postData("/x/v3/fav/folder/del", mapOf("media_ids" to id, "platform" to "web"))
+        }
 }
+
+internal suspend fun deleteFavFolder(
+    vmScope: CoroutineScope,
+    created: Pager<FavFolder>,
+    folderId: Long,
+    requestDelete: suspend (Long) -> Unit,
+) {
+    vmScope.async {
+        requestDelete(folderId)
+        created.update { list -> list.filterNot { it.id == folderId } }
+    }.await()
+}
+
+internal inline fun <T> Result<T>.toastFailure(toast: (String) -> Unit): Result<T> =
+    onFailure { if (it is CancellationException) throw it else toast(it.friendlyMessage()) }
 
 /** [asTab]: the bottom bar's 收藏 section (no back, clear of the floating bar, reselect scrolls up/refreshes). */
 @Composable
@@ -157,6 +178,7 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
     val nav = LocalNavigator.current
     val toast = rememberToast()
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     var sheetFolder by remember { mutableStateOf<FavFolder?>(null) }
     var editor by remember { mutableStateOf<FolderEditorState?>(null) }
     var confirmDelete by remember { mutableStateOf<FavFolder?>(null) }
@@ -246,7 +268,6 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
         )
     }
     confirmDelete?.let { folder ->
-        val scope = androidx.compose.runtime.rememberCoroutineScope()
         ConfirmDialog(
             title = "删除收藏夹",
             text = folder.title,
@@ -255,7 +276,7 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
                 scope.launch {
                     runCatching { vm.delete(folder) }
                         .onSuccess { toast("已删除") }
-                        .onFailure { toast(it.friendlyMessage()) }
+                        .toastFailure(toast)
                 }
             },
             onDismiss = { confirmDelete = null },
@@ -268,7 +289,7 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
             onSave = { title, intro, private ->
                 runCatching { vm.save(st.folder, title, intro, private) }
                     .onSuccess { toast(if (st.folder == null) "已创建" else "已保存") }
-                    .onFailure { toast(it.friendlyMessage()) }
+                    .toastFailure(toast)
                     .isSuccess
             },
         )
@@ -285,7 +306,7 @@ internal fun FolderEditorSheet(
     onSave: suspend (title: String, intro: String, private: Boolean) -> Boolean,
 ) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     var title by rememberSaveable { mutableStateOf(editing?.title.orEmpty()) }
     var intro by rememberSaveable { mutableStateOf(editing?.intro.orEmpty()) }
     var private by rememberSaveable { mutableStateOf(editing?.isPrivate ?: false) }
