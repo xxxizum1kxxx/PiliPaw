@@ -6,9 +6,14 @@ import com.gpo.pilipala.feature.player.PictureFit
 import com.gpo.pilipala.feature.player.PictureZoom
 import com.gpo.pilipala.feature.player.PlayerLevelHud
 import com.gpo.pilipala.feature.player.PlayerLockButton
+import com.gpo.pilipala.feature.player.SwipeEnterEdgeScrim
+import com.gpo.pilipala.feature.player.SwipeEnterFullscreenEffect
+import com.gpo.pilipala.feature.player.SwipeEnterState
 import com.gpo.pilipala.feature.player.detectPicturePinch
 import com.gpo.pilipala.feature.player.pinchRest
 import com.gpo.pilipala.feature.player.playerSurfaceGestures
+import com.gpo.pilipala.feature.player.swipeEnterProgressiveBlur
+import com.gpo.pilipala.feature.player.swipeEnterVideoScale
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -57,6 +62,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -69,8 +75,10 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.media3.ui.compose.ContentFrame
 import androidx.media3.ui.compose.SURFACE_TYPE_SURFACE_VIEW
@@ -155,11 +163,18 @@ internal fun LivePlayerView(
             snapshotFlow { back.busy }.collect { busy -> if (busy) zoom.springHome(zoomScope, zoomSpec) }
         }
     }
+    val swipeEnter = remember { SwipeEnterState() }
+    SwipeEnterFullscreenEffect(
+        state = swipeEnter,
+        enabled = !fullscreen && !pip && !pipClean,
+    )
     val pinchAllowed by rememberUpdatedState(zoomAllowed && !locked && back?.busy != true)
     // A SurfaceView cannot be rotated or zoomed; the turned picture (and its spring back) draws through a TextureView.
     val turning by remember { derivedStateOf { turnAngle.value != 0f } }
-    // Fullscreen draws through one too, so the back gesture and pinch zoom can scale it cleanly.
-    val surfaceType = if (turned || turning || (fullscreen && !pip) || zoom.scale != 1f) SURFACE_TYPE_TEXTURE_VIEW else SURFACE_TYPE_SURFACE_VIEW
+    // Keep TextureView whenever not in PiP so inline swipe-up can zoom + apply AGSL edge blur immediately without recreating the view.
+    val surfaceType = if (!pip || turned || turning || zoom.scale != 1f) SURFACE_TYPE_TEXTURE_VIEW else SURFACE_TYPE_SURFACE_VIEW
+    val view = LocalView.current
+    val windowSize = remember(view) { { IntSize(view.rootView.width, view.rootView.height) } }
     if (back != null) SideEffect { back.turned = turned || turning }
     // Window insets describe the unturned window; the turned frame has no bars to avoid.
     val chromeInsets = fullscreen && !turned
@@ -184,33 +199,48 @@ internal fun LivePlayerView(
                 )
                 .turnedContent(turned) { turnAngle.value },
         ) {
-            if (live) {
-                // The video view is rebuilt whenever its frame changes size (inline ⇄ fullscreen,
-                // window resize). On some devices a resized SurfaceView keeps its old size and the
-                // picture sits small in a corner of the fullscreen frame; a new view is laid out
-                // at the right size from its first frame. Costs at most a black frame at the switch
-                // (after a back gesture the let-go picture covers it: LiveBackState.bridge).
-                key(surfaceType, fullscreen, configuration.screenWidthDp, configuration.screenHeightDp) {
-                    ContentFrame(
-                        player = vm.player,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (surfaceType == SURFACE_TYPE_TEXTURE_VIEW) {
-                                    Modifier.graphicsLayer {
-                                        scaleX = zoom.scale
-                                        scaleY = zoom.scale
-                                        translationX = zoom.offset.x
-                                        translationY = zoom.offset.y
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                        surfaceType = surfaceType,
-                        contentScale = ContentScale.Fit,
+            Box(Modifier.fillMaxSize().clipToBounds().swipeEnterProgressiveBlur(swipeEnter)) {
+                if (live) {
+                    // The video view is rebuilt whenever its frame changes size (inline ⇄ fullscreen,
+                    // window resize). On some devices a resized SurfaceView keeps its old size and the
+                    // picture sits small in a corner of the fullscreen frame; a new view is laid out
+                    // at the right size from its first frame. Costs at most a black frame at the switch
+                    // (after a back gesture the let-go picture covers it: LiveBackState.bridge).
+                    key(surfaceType, fullscreen, configuration.screenWidthDp, configuration.screenHeightDp) {
+                        ContentFrame(
+                            player = vm.player,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (surfaceType == SURFACE_TYPE_TEXTURE_VIEW) {
+                                        Modifier.graphicsLayer {
+                                            val s = zoom.scale * swipeEnter.currentScale
+                                            scaleX = s
+                                            scaleY = s
+                                            translationX = zoom.offset.x
+                                            translationY = zoom.offset.y
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            surfaceType = surfaceType,
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                } else {
+                    val cover = info?.cover?.ifEmpty { info.background }.orEmpty()
+                    NetImage(
+                        cover,
+                        Modifier.fillMaxSize().swipeEnterVideoScale(swipeEnter),
+                        shape = androidx.compose.ui.graphics.RectangleShape,
+                        thumbWidth = 720.dp,
                     )
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
                 }
+            }
+            SwipeEnterEdgeScrim(swipeEnter, Modifier.fillMaxSize())
+            if (live) {
                 LiveDanmakuLayer(
                     incoming = vm.incoming,
                     roomEmotes = vm.roomEmotes,
@@ -218,15 +248,6 @@ internal fun LivePlayerView(
                     big = fullscreen,
                     modifier = Modifier.fillMaxSize(),
                 )
-            } else {
-                val cover = info?.cover?.ifEmpty { info.background }.orEmpty()
-                NetImage(
-                    cover,
-                    Modifier.fillMaxSize(),
-                    shape = androidx.compose.ui.graphics.RectangleShape,
-                    thumbWidth = 720.dp,
-                )
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
             }
 
             if (!pip) {
@@ -271,9 +292,20 @@ internal fun LivePlayerView(
                                 }
                             },
                             onLevelChange = { levelFeedback = it },
-                            onSwipeEnterFullscreen = if (!fullscreen) onToggleFullscreen else null,
+                            onSwipeEnterFullscreen = if (!fullscreen) {
+                                {
+                                    val releaseScale = swipeEnter.consumeReleaseScale()
+                                    if (!windowPortrait || vm.isPortraitStream) {
+                                        back?.beginEnter(windowSize(), releaseScale)
+                                    }
+                                    onToggleFullscreen()
+                                }
+                            } else {
+                                null
+                            },
                             onSwipeExitFullscreen = if (fullscreen) onToggleFullscreen else null,
                             startExitRide = back?.let { b -> { ch -> b.startSwipe?.invoke(ch) == true } },
+                            startEnterRide = { ch -> swipeEnter.startSwipe?.invoke(ch) == true },
                         ),
                 )
             }
@@ -309,7 +341,14 @@ internal fun LivePlayerView(
                 exit = if (pipClean) ExitTransition.None else fadeOut(YoinMotion.defaultEffectsSpec()),
                 modifier = Modifier.fillMaxSize(),
             ) {
-                Box(Modifier.fillMaxSize().then(if (back != null) Modifier.graphicsLayer { alpha = back.chromeAlpha() } else Modifier)) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val backAlpha = if (fullscreen && back != null) back.chromeAlpha() else 1f
+                            alpha = backAlpha * swipeEnter.chromeAlpha()
+                        },
+                ) {
                     // Top bar
                     Row(
                         Modifier

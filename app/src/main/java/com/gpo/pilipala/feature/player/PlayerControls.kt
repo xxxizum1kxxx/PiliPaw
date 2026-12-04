@@ -238,6 +238,7 @@ internal fun Modifier.playerGestures(
     onSwipeExit: (() -> Unit)? = null,
     onSwipeEnter: (() -> Unit)? = null,
     swipeBack: FullscreenBackState? = null,
+    swipeEnter: SwipeEnterState? = null,
 ): Modifier {
     val haptics = LocalHapticFeedback.current
     val feedback = ui.feedback
@@ -293,6 +294,7 @@ internal fun Modifier.playerGestures(
             onSwipeExitFullscreen = onSwipeExit,
             onSwipeEnterFullscreen = onSwipeEnter,
             startExitRide = swipeBack?.let { sb -> { ch -> sb.startSwipe?.invoke(ch) == true } },
+            startEnterRide = swipeEnter?.let { se -> { ch -> se.startSwipe?.invoke(ch) == true } },
             seek = seekCallbacks,
             hold = holdCallbacks,
         )

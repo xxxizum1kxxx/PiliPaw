@@ -332,6 +332,7 @@ internal fun Modifier.playerSurfaceGestures(
     onSwipeExitFullscreen: (() -> Unit)? = null,
     onSwipeEnterFullscreen: (() -> Unit)? = null,
     startExitRide: ((Channel<Float>) -> Boolean)? = null,
+    startEnterRide: ((Channel<SwipeEnterSample>) -> Boolean)? = null,
     swipeDownPage: PictureSwipeDown? = LocalPictureSwipeDown.current,
     seek: PlayerSeekCallbacks? = null,
     hold: PlayerHoldCallbacks? = null,
@@ -352,6 +353,7 @@ internal fun Modifier.playerSurfaceGestures(
     val latestSwipeExit by rememberUpdatedState(onSwipeExitFullscreen)
     val latestSwipeEnter by rememberUpdatedState(onSwipeEnterFullscreen)
     val latestStartExitRide by rememberUpdatedState(startExitRide)
+    val latestStartEnterRide by rememberUpdatedState(startEnterRide)
     val latestSwipeDown by rememberUpdatedState(swipeDownPage)
     val latestSeek by rememberUpdatedState(seek)
     val latestHold by rememberUpdatedState(hold)
@@ -411,6 +413,8 @@ internal fun Modifier.playerSurfaceGestures(
             val minSpanPx = MinLevelSpan.toPx()
             val maxSpanPx = MaxLevelSpan.toPx()
             val exitDistance = SwipeExitDistance.toPx()
+            val minEnterSpanPx = MinSwipeEnterSpan.toPx()
+            val maxEnterSpanPx = MaxSwipeEnterSpan.toPx()
             val flick = SwipeFlickDistance.toPx()
             val flickSpeed = SwipeFlickSpeed.toPx()
             awaitEachGesture {
@@ -477,6 +481,8 @@ internal fun Modifier.playerSurfaceGestures(
 
                 var travel = 0f
                 var ride: Channel<Float>? = null
+                var enterRide: Channel<SwipeEnterSample>? = null
+                val enterSpanPx = swipeEnterSpanPx(size.height, minEnterSpanPx, maxEnterSpanPx)
                 val downVelocity = VelocityTracker()
 
                 fun initSeek() {
@@ -535,7 +541,11 @@ internal fun Modifier.playerSurfaceGestures(
                                 lastStep = (level * 20f).roundToInt()
                                 lastLevelEdge = levelEdge(level)
                             }
-                            DragAxis.SwipeEnterFullscreen, DragAxis.None -> Unit
+                            DragAxis.SwipeEnterFullscreen -> {
+                                val ch = Channel<SwipeEnterSample>(Channel.CONFLATED)
+                                if (latestStartEnterRide?.invoke(ch) == true) enterRide = ch
+                            }
+                            DragAxis.None -> Unit
                         }
                     }
                     if (axis == DragAxis.None) return@onDrag
@@ -604,8 +614,16 @@ internal fun Modifier.playerSurfaceGestures(
                             val was = -travel >= exitDistance
                             travel += drag.y
                             downVelocity.addPosition(change.uptimeMillis, Offset(0f, travel))
-                            if (was != (-travel >= exitDistance)) {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            val up = (-travel).coerceAtLeast(0f)
+                            val committed = up >= exitDistance
+                            enterRide?.trySend(
+                                SwipeEnterSample(
+                                    progress = (up / enterSpanPx).coerceIn(0f, 1f),
+                                    committed = committed,
+                                ),
+                            )
+                            if (was != committed) {
+                                if (committed) rich.boundaryBump() else rich.scrubTick()
                             }
                         }
                         DragAxis.SwipeExitFullscreen -> {
@@ -641,12 +659,16 @@ internal fun Modifier.playerSurfaceGestures(
                         r != null -> r.close(CancellationException("swipe back cancelled"))
                         exits -> latestSwipeExit?.invoke()
                     }
-                    if (axis == DragAxis.SwipeEnterFullscreen && ended && !latestFullscreen) {
+                    val enters = axis == DragAxis.SwipeEnterFullscreen && ended && !latestFullscreen && run {
                         val up = -travel
-                        if (up >= exitDistance || (up >= flick && downVelocity.calculateVelocity().y < -flickSpeed)) {
-                            latestSwipeEnter?.invoke()
-                        }
+                        up >= exitDistance || (up >= flick && downVelocity.calculateVelocity().y < -flickSpeed)
                     }
+                    val er = enterRide
+                    when {
+                        er != null && enters -> er.close()
+                        er != null -> er.close(CancellationException("swipe enter cancelled"))
+                    }
+                    if (enters) latestSwipeEnter?.invoke()
                     if (axis == DragAxis.SwipeDownPage) {
                         if (ended) latestSwipeDown?.end(travel, downVelocity.calculateVelocity().y)
                         else latestSwipeDown?.end(0f, 0f)

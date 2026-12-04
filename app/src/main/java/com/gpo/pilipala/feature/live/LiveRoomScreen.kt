@@ -298,6 +298,7 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
                             .clip(YoinContainerShapes.Card),
                         onPip = onPip,
                         pictureBounds = pictureBounds,
+                        back = back,
                     )
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                         AnchorBlock(vm, route, Modifier.padding(top = 8.dp))
@@ -317,7 +318,7 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
             }
             else -> Column(Modifier.fillMaxSize()) {
                 Box(Modifier.background(Color.Black).statusBarsPadding()) {
-                    LivePlayerView(vm, false, toggleFs, onBack, Modifier.fillMaxWidth().aspectRatio(16f / 9f).then(heroSlot).then(inlineBack(0.dp)), onPip = onPip, pictureBounds = pictureBounds)
+                    LivePlayerView(vm, false, toggleFs, onBack, Modifier.fillMaxWidth().aspectRatio(16f / 9f).then(heroSlot).then(inlineBack(0.dp)), onPip = onPip, pictureBounds = pictureBounds, back = back)
                 }
                 AnchorBlock(vm, route)
                 Box(

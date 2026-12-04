@@ -123,10 +123,12 @@ internal class FullscreenBackState {
      * it sat in ([inlineBox], the video fitted in it at [aspect]), the landing run the other
      * way. False when the slot is not known for this [window] (the caller then simply cuts).
      */
-    fun beginEnter(window: IntSize, aspect: Float): Boolean {
+    fun beginEnter(window: IntSize, aspect: Float, initialScale: Float = 1f): Boolean {
         val box = inlineBox?.takeIf { inlineWindow == window && it.width > 1f && it.height > 1f } ?: return false
         val a = aspect.takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
-        release = BackPose(centre = box.center, width = min(box.width, box.height * a), radius = inlineRadius)
+        val fittedWidth = min(box.width, box.height * a)
+        val startWidth = fittedWidth * initialScale.coerceAtLeast(1f)
+        release = BackPose(centre = box.center, width = startWidth, radius = inlineRadius)
         restRadius = 0f
         enterPending = true
         return true

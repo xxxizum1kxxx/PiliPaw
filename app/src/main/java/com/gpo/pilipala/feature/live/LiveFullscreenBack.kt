@@ -83,13 +83,31 @@ internal class LiveBackState {
      */
     var bridge by mutableStateOf<ImageBitmap?>(null)
 
+    /** Fullscreen was just entered from the inline slot and grows smoothly from [release]. */
+    internal var enterPending by mutableStateOf(false)
+
+    /** [settle] as drawn ([enterPending] holds it at 1 on frame 1 until LaunchedEffect launches). */
+    internal val settleNow: Float get() = if (enterPending) 1f else settle.value
+
     /** Set by the fullscreen view: a software-turned picture exits without following the finger. */
     internal var turned: Boolean = false
 
-    val busy: Boolean get() = progress.value != 0f || settle.value != 0f
+    val busy: Boolean get() = enterPending || progress.value != 0f || settle.value != 0f
 
     /** Started by the surface swipe-down gesture; closing commits, cancelling springs back. */
     internal var startSwipe: ((kotlinx.coroutines.channels.Channel<Float>) -> Boolean)? = null
+
+    /** Enters fullscreen from the inline slot (scaled by [initialScale] if from swipe-up). */
+    fun beginEnter(window: IntSize, initialScale: Float = 1f): Boolean {
+        val box = inline?.takeIf { inlineWindow == window && it.width > 1f && it.height > 1f } ?: return false
+        val s = initialScale.coerceAtLeast(1f)
+        val w = box.width * s
+        val h = box.height * s
+        release = Rect(Offset(box.center.x - w / 2f, box.center.y - h / 2f), Size(w, h))
+        targetRadius = inlineRadius
+        enterPending = true
+        return true
+    }
 
     /** The 16:9 picture box inside the fullscreen frame, and where the gesture draws it now. */
     fun poseNow(): Rect? {
@@ -97,12 +115,19 @@ internal class LiveBackState {
         return solve(f, progress.value)?.second
     }
 
-    /** (scale, visual picture rect) at gesture [g]. */
+    /** (scale, visual picture rect) at gesture [g] or enter/exit settle. */
     internal fun solve(f: Rect, g: Float): Pair<Float, Rect>? {
         if (f.width <= 1f || f.height <= 1f) return null
         val bw = min(f.width, f.height * 16f / 9f)
         val bh = bw * 9f / 16f
         val box = Rect(Offset(f.center.x - bw / 2f, f.center.y - bh / 2f), Size(bw, bh))
+        val s = settleNow
+        val rel = release
+        if (s != 0f && rel != null) {
+            val pose = lerp(box, rel, s)
+            val k = pose.width / bw
+            return k to pose
+        }
         val t = target ?: centredCard(f)
         val k = lerp(1f, t.width / bw, g)
         val c = lerp(box.center, t.center, g)
@@ -154,8 +179,10 @@ internal fun Modifier.liveBackFrame(st: LiveBackState): Modifier =
     onGloballyPositioned { c -> st.frame = Rect(c.positionInWindow(), c.size.toSize()) }
         .graphicsLayer {
             val g = st.progress.value
+            val s = st.settleNow
             val f = st.frame
-            val solved = if (g != 0f && f != null) st.solve(f, g) else null
+            val settling = s != 0f && st.release != null
+            val solved = if ((g != 0f || settling) && f != null) st.solve(f, g) else null
             if (solved == null) {
                 scaleX = 1f
                 scaleY = 1f
@@ -175,9 +202,10 @@ internal fun Modifier.liveBackFrame(st: LiveBackState): Modifier =
             scaleY = k
             translationX = pose.left - f.left - box.left * k
             translationY = pose.top - f.top - box.top * k
-            val morph = min(1f, 2f * g)
+            val factor = if (g != 0f) g else s
+            val morph = min(1f, 2f * factor)
             val clipRect = lerp(Rect(0f, 0f, f.width, f.height), box, morph)
-            val radius = (st.targetRadius * g) / k.coerceAtLeast(0.05f)
+            val radius = (st.targetRadius * factor) / k.coerceAtLeast(0.05f)
             shape = LiveBackClip(clipRect, radius)
             clip = true
         }
@@ -251,6 +279,17 @@ internal fun LiveFullscreenBackHandler(
     }
     PredictiveBackHandler(enabled = enabled) { events ->
         ride(events.map { it.progress })
+    }
+    androidx.compose.runtime.LaunchedEffect(enabled) {
+        if (enabled && st.enterPending) {
+            st.settle.snapTo(1f)
+            st.enterPending = false
+            st.settle.animateTo(0f, landSpec)
+            st.release = null
+        } else if (enabled && st.settle.value != 0f) {
+            st.settle.snapTo(0f)
+            st.release = null
+        }
     }
     val latestEnabled by rememberUpdatedState(enabled)
     androidx.compose.runtime.DisposableEffect(st) {

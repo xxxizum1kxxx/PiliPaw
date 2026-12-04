@@ -169,4 +169,30 @@ class PlayerGesturesTest {
         assertFalse(isPlayerGestureEdge(500f, 15f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = false, turned = false))
         assertTrue(isPlayerGestureEdge(500f, 15f, 1000, 600, barEdgePx = 40f, sideEdgePx = 24f, fullscreen = true, turned = true))
     }
+
+    @Test
+    fun swipeEnterSpanClampsBetweenPhoneAndTabletHeights() {
+        val minSpan = 396f // 132dp @ 3x
+        val maxSpan = 588f // 196dp @ 3x
+        assertEquals(minSpan, swipeEnterSpanPx(heightPx = 450, minSpanPx = minSpan, maxSpanPx = maxSpan), 0.1f)
+        assertEquals(544f, swipeEnterSpanPx(heightPx = 800, minSpanPx = minSpan, maxSpanPx = maxSpan), 0.1f)
+        assertEquals(maxSpan, swipeEnterSpanPx(heightPx = 1200, minSpanPx = minSpan, maxSpanPx = maxSpan), 0.1f)
+    }
+
+    @Test
+    fun swipeEnterScaleMapsZoomAndClampsBounceFloor() {
+        assertEquals(1f, swipeEnterScale(0f), 1e-6f)
+        assertEquals(1.09f, swipeEnterScale(0.5f), 1e-5f)
+        assertEquals(1f + MaxSwipeEnterZoom, swipeEnterScale(1f), 1e-5f)
+        assertEquals(MinSwipeEnterScale, swipeEnterScale(-0.25f), 1e-6f)
+    }
+
+    @Test
+    fun swipeEnterChromeAlphaFadesOutByOneThirdProgress() {
+        assertEquals(1f, swipeEnterChromeAlpha(0f), 1e-6f)
+        assertEquals(0.5f, swipeEnterChromeAlpha(1f / 6f), 1e-4f)
+        assertEquals(0f, swipeEnterChromeAlpha(1f / 3f), 1e-4f)
+        assertEquals(0f, swipeEnterChromeAlpha(1f), 1e-6f)
+        assertEquals(1f, swipeEnterChromeAlpha(-0.2f), 1e-6f)
+    }
 }
