@@ -902,7 +902,13 @@ fun BiliVideoPlayer(
                             Box(
                                 if (fill) Modifier.align(Alignment.Center).aspectRatio(aspect) else Modifier.fillMaxSize(),
                             ) {
-                                ProgressHairline(ctrl, alpha = hairline, modifier = Modifier.align(Alignment.BottomCenter))
+                                ProgressHairline(
+                                    ctrl = ctrl,
+                                    feedback = ui.feedback,
+                                    fullscreen = fullscreen,
+                                    alpha = hairline,
+                                    modifier = Modifier.align(Alignment.BottomCenter),
+                                )
                             }
                         }
                     }

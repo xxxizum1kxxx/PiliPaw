@@ -195,4 +195,205 @@ class PlayerGesturesTest {
         assertEquals(0f, swipeEnterChromeAlpha(1f), 1e-6f)
         assertEquals(1f, swipeEnterChromeAlpha(-0.2f), 1e-6f)
     }
+
+    @Test
+    fun magneticSeekStaysLockedOnAdvancingLiveUntilBreakaway() {
+        val density = 3f
+        val widthPx = 1200 // 400dp
+        val duration = 600_000L
+        val msPerPx = seekSensitivityMsPerPx(widthPx, density, duration)
+        val capturePx = SeekCaptureDp * density // 18px
+        val breakawayPx = SeekBreakawayDp * density // 30px
+
+        var snapped = true
+        var wellPx = 0f
+        var freeTargetMs = 100_000L
+
+        // Drag +24px (< 30px breakaway) while live playback advances from 100s to 101s:
+        // must stay locked on latest liveMs.
+        val s1 = stepMagneticSeek(snapped, wellPx, freeTargetMs, dragX = 24f, liveMs = 101_000L, duration, msPerPx, capturePx, breakawayPx)
+        assertTrue(s1.snapped)
+        assertEquals(0, s1.transition)
+        assertEquals(24f, s1.wellPx, 1e-4f)
+        assertEquals(101_000L, s1.freeTargetMs)
+
+        // Push another +8px (total 32px > 30px breakaway): pops out with transition == 1.
+        snapped = s1.snapped
+        wellPx = s1.wellPx
+        freeTargetMs = s1.freeTargetMs
+        val s2 = stepMagneticSeek(snapped, wellPx, freeTargetMs, dragX = 8f, liveMs = 101_200L, duration, msPerPx, capturePx, breakawayPx)
+        assertFalse(s2.snapped)
+        assertEquals(1, s2.transition)
+        assertEquals(0f, s2.wellPx, 1e-4f)
+        assertTrue(s2.freeTargetMs > 101_200L)
+    }
+
+    @Test
+    fun magneticSeekCapturesWhenApproachingOrCrossingMovingLiveAndGuardsEndpoints() {
+        val density = 3f
+        val widthPx = 1200
+        val duration = 600_000L
+        val msPerPx = seekSensitivityMsPerPx(widthPx, density, duration) // 110 / 3
+        val capturePx = SeekCaptureDp * density // 18px
+        val breakawayPx = SeekBreakawayDp * density // 30px
+
+        // 1. Detached at +25px ahead of live: dragging left into ±18px captures onto live.
+        val captured = stepMagneticSeek(
+            snapped = false,
+            wellPx = 0f,
+            freeTargetMs = 100_000L + (25f * msPerPx).toLong(),
+            dragX = -15f,
+            liveMs = 100_000L,
+            durationMs = duration,
+            msPerPx = msPerPx,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertTrue(captured.snapped)
+        assertEquals(-1, captured.transition)
+        assertEquals(100_000L, captured.freeTargetMs)
+
+        // 2. Single fast step crossing right past moving live captures onto live.
+        val crossed = stepMagneticSeek(
+            snapped = false,
+            wellPx = 0f,
+            freeTargetMs = 100_000L + (40f * msPerPx).toLong(),
+            dragX = -90f,
+            liveMs = 100_500L,
+            durationMs = duration,
+            msPerPx = msPerPx,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertTrue(crossed.snapped)
+        assertEquals(-1, crossed.transition)
+        assertEquals(100_500L, crossed.freeTargetMs)
+
+        // 3. Endpoint guard near 0:00 (liveMs = 100ms, already detached on the left edge 0ms or 50ms, pushing further left):
+        // must NOT capture back to live when clamped at 0L!
+        val edgePush = stepMagneticSeek(
+            snapped = false,
+            wellPx = 0f,
+            freeTargetMs = 0L,
+            dragX = -10f,
+            liveMs = 100L,
+            durationMs = duration,
+            msPerPx = msPerPx,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertFalse(edgePush.snapped)
+        assertEquals(0, edgePush.transition)
+        assertEquals(0L, edgePush.freeTargetMs)
+    }
+
+    @Test
+    fun trackMagneticScrubSnapsAndBreaksAwayWithHysteresis() {
+        val w = 1000f
+        val capturePx = 18f
+        val breakawayPx = 30f
+        val live = 0.4f // 400px
+
+        // Within ±30px while snapped: stays snapped with wellTension
+        val hold = stepTrackMagneticScrub(
+            snapped = true,
+            prevRawFraction = 0.40f,
+            rawFraction = 0.42f, // +20px
+            liveFraction = live,
+            widthPx = w,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertTrue(hold.snapped)
+        assertEquals(live, hold.fraction, 1e-6f)
+        assertEquals(20f / 30f, hold.wellFraction, 1e-4f)
+
+        // Pull past +30px: pops out
+        val pop = stepTrackMagneticScrub(
+            snapped = true,
+            prevRawFraction = 0.42f,
+            rawFraction = 0.435f, // +35px
+            liveFraction = live,
+            widthPx = w,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertFalse(pop.snapped)
+        assertEquals(1, pop.transition)
+        assertEquals(0.435f, pop.fraction, 1e-6f)
+
+        // Approach back into +12px: captures onto live
+        val cap = stepTrackMagneticScrub(
+            snapped = false,
+            prevRawFraction = 0.435f,
+            rawFraction = 0.412f, // +12px <= 18px
+            liveFraction = live,
+            widthPx = w,
+            capturePx = capturePx,
+            breakawayPx = breakawayPx,
+        )
+        assertTrue(cap.snapped)
+        assertEquals(-1, cap.transition)
+        assertEquals(live, cap.fraction, 1e-6f)
+    }
+
+    @Test
+    fun dualSeekGeometrySplitsForwardRewindAndTucksOverlappingLiveStem() {
+        // Forward seek: live 0.25 -> target 0.65 on 1000px track
+        val fwd = computeDualSeekGeometry(
+            widthPx = 1000f,
+            liveFrac = 0.25f,
+            targetFrac = 0.65f,
+            handleHalfPx = 6f,
+            handleGapPx = 9f,
+            liveStemHalfPx = 3.75f,
+            liveGapPx = 6f,
+            tuckPaddingPx = 6f,
+        )
+        assertFalse(fwd.isRewind)
+        assertTrue(fwd.showLiveStem)
+        assertEquals(250f - 3.75f - 6f, fwd.solidEndX, 1e-3f)
+        assertEquals(250f + 3.75f + 6f, fwd.bridgeStartX, 1e-3f)
+        assertEquals(650f - 6f - 9f, fwd.bridgeEndX, 1e-3f)
+
+        // Rewind seek: live 0.65 -> target 0.25 on 1000px track
+        val rew = computeDualSeekGeometry(
+            widthPx = 1000f,
+            liveFrac = 0.65f,
+            targetFrac = 0.25f,
+            handleHalfPx = 6f,
+            handleGapPx = 9f,
+            liveStemHalfPx = 3.75f,
+            liveGapPx = 6f,
+            tuckPaddingPx = 6f,
+        )
+        assertTrue(rew.isRewind)
+        assertTrue(rew.showLiveStem)
+        assertEquals(250f - 6f - 9f, rew.solidEndX, 1e-3f)
+        assertEquals(250f + 6f + 9f, rew.bridgeStartX, 1e-3f)
+        assertEquals(650f - 3.75f - 6f, rew.bridgeEndX, 1e-3f)
+
+        // Overlap/snapped within cutout radius: live stem tucks away
+        val tucked = computeDualSeekGeometry(
+            widthPx = 1000f,
+            liveFrac = 0.50f,
+            targetFrac = 0.505f,
+            handleHalfPx = 6f,
+            handleGapPx = 9f,
+            liveStemHalfPx = 3.75f,
+            liveGapPx = 6f,
+            tuckPaddingPx = 6f,
+        )
+        assertFalse(tucked.showLiveStem)
+    }
+
+    @Test
+    fun formatSeekDeltaFormatsCurrentSecondsAndMinutes() {
+        assertEquals("当前进度", formatSeekDelta(0L))
+        assertEquals("+1 秒", formatSeekDelta(200L))
+        assertEquals("+12 秒", formatSeekDelta(12_100L))
+        assertEquals("-8 秒", formatSeekDelta(-8_200L))
+        assertEquals("+1:25", formatSeekDelta(85_000L))
+        assertEquals("-2:05", formatSeekDelta(-125_000L))
+    }
 }
