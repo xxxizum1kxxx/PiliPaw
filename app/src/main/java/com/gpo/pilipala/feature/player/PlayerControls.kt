@@ -49,7 +49,9 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -86,7 +88,16 @@ import kotlin.math.abs
 @Stable
 internal class GestureFeedback {
     var seekTargetMs by mutableStateOf<Long?>(null)
-    var seekDeltaMs by mutableStateOf(0L)
+    val seekActive: Boolean get() = seekTargetMs != null
+    var seekSnapped by mutableStateOf(false)
+
+    /** While snapped: target minus playing position (the target travels with playback). */
+    var seekSnapOffsetMs by mutableLongStateOf(0L)
+
+    /** The drag target at playing position [liveMs] (it rides along with playback while snapped). */
+    fun seekTargetAt(liveMs: Long): Long? = seekTargetMs?.let { if (seekSnapped) liveMs + seekSnapOffsetMs else it }
+    var seekTransitionSeq by mutableIntStateOf(0)
+    var seekTransitionDir by mutableIntStateOf(0)
     var level by mutableStateOf<LevelHudState?>(null)
 
     /** Minimal chrome: the play/pause glyph flashed after a tap (bumped per tap). */
@@ -253,11 +264,20 @@ internal fun Modifier.playerGestures(
             durationMs = { ctrl.durationMs },
             exactPositionMs = { ctrl.exactPositionMs() },
             chapterAt = { ms -> ctrl.chapters.at(ms) },
-            onPreview = { target, delta ->
+            onPreview = { target, snapped, offset, transition ->
                 feedback.seekTargetMs = target
-                feedback.seekDeltaMs = delta
+                feedback.seekSnapped = snapped
+                feedback.seekSnapOffsetMs = offset
+                if (transition != 0) {
+                    feedback.seekTransitionDir = transition
+                    feedback.seekTransitionSeq++
+                }
             },
-            onClear = { feedback.seekTargetMs = null },
+            onClear = {
+                feedback.seekTargetMs = null
+                feedback.seekSnapped = false
+                feedback.seekSnapOffsetMs = 0L
+            },
             onCommit = { target -> ctrl.seekTo(target) },
             doubleTapActive = { feedback.skip.active() },
             onDoubleTapStep = { dir, at -> feedback.skip.step(dir, at, ctrl) },
@@ -537,7 +557,9 @@ private fun CurrentChapterLabel(
 private fun TimeLabels(ctrl: PiliPlayerController, ui: PlayerChromeState, big: Boolean, modifier: Modifier = Modifier) {
     val style = (if (big) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium).withTabularFigures()
     val d = ctrl.durationMs
-    val shown = ui.scrub.fraction?.let { (it * d).toLong() } ?: ui.feedback.seekTargetMs ?: ctrl.positionMs
+    val shown = ui.scrub.takeIf { it.fraction != null && !it.snappedToLive }?.fraction?.let { (it * d).toLong() }
+        ?: ui.feedback.takeIf { it.seekActive && !it.seekSnapped }?.seekTargetMs
+        ?: ctrl.positionMs
     val ink = LocalPlayerInk.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Text(clock(shown), style = style, color = ink.content)
@@ -636,6 +658,7 @@ internal fun InlineStrip(
                 onPoke = ui::poke,
                 frame = { ui.frame },
                 running = running,
+                feedback = ui.feedback,
                 modifier = Modifier.padding(horizontal = 14.dp),
             )
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -813,6 +836,7 @@ internal fun FullscreenBottomBar(
                 onPoke = ui::poke,
                 frame = { ui.frame },
                 running = running,
+                feedback = ui.feedback,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(10.dp))
@@ -962,58 +986,48 @@ internal fun GestureFeedbackLayer(ctrl: PiliPlayerController, feedback: GestureF
     Box(Modifier.fillMaxSize()) {
         DoubleTapSeekLayer(feedback.skip, big = big)
 
+        val seeking = feedback.seekActive && ctrl.durationMs > 0L
+        val liveMs = rememberLivePosition(ctrl, running = seeking)
+        val liveSec by remember(liveMs) { derivedStateOf { liveMs.value / 1000L } }
+        val liveDisplayMs = liveSec * 1000L
+
         AnimatedVisibility(
-            visible = feedback.seekTargetMs != null,
+            visible = seeking,
             enter = fadeIn(YoinMotion.fastEffectsSpec()) + scaleIn(YoinMotion.fastSpatialSpec(YoinMotionRole.Expressive), initialScale = 0.85f),
             exit = fadeOut(YoinMotion.fastEffectsSpec()) + scaleOut(YoinMotion.fastSpatialSpec(), targetScale = 0.85f),
             modifier = Modifier.align(Alignment.Center),
         ) {
-            val last = remember { longArrayOf(0L, 0L) }
+            val lastTarget = remember { mutableLongStateOf(0L) }
+            val lastSnapped = remember { mutableStateOf(false) }
             feedback.seekTargetMs?.let {
-                last[0] = it
-                last[1] = feedback.seekDeltaMs
+                lastTarget.longValue = it
+                lastSnapped.value = feedback.seekSnapped
             }
-            val target = last[0]
-            val delta = last[1]
+            val snapped = if (seeking) feedback.seekSnapped else lastSnapped.value
+            val target = if (snapped) liveDisplayMs else lastTarget.longValue
             val shots = ctrl.shots
             val chapter = ctrl.chapters.at(target)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (shots != null) {
-                    SeekThumbnail(shots = shots, timeMs = target, width = if (big) 220.dp else 160.dp)
-                    Spacer(Modifier.height(8.dp))
-                }
-                Column(
-                    Modifier
-                        .background(Color.Black.copy(alpha = 0.62f), YoinShapeTokens.ExtraLarge)
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (chapter != null && chapter.title.isNotEmpty()) {
-                        Text(
-                            chapter.title,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = OnVideoVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 220.dp),
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(clock(target), style = MaterialTheme.typography.headlineSmall.withTabularFigures(), color = OnVideo)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            clock(ctrl.durationMs),
-                            style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-                            color = OnVideo.copy(alpha = 0.56f),
-                            modifier = Modifier.padding(bottom = 3.dp),
-                        )
-                    }
+                if (chapter != null && chapter.title.isNotEmpty()) {
                     Text(
-                        (if (delta >= 0) "+" else "-") + "${abs(delta) / 1000} 秒",
-                        style = MaterialTheme.typography.labelMedium.withTabularFigures(),
-                        color = MaterialTheme.colorScheme.primary,
+                        chapter.title,
+                        style = MaterialTheme.typography.labelMedium.onVideo(),
+                        color = OnVideoVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp).padding(bottom = 6.dp),
                     )
                 }
+                if (shots != null) {
+                    SeekThumbnail(shots = shots, timeMs = target, width = if (big) 210.dp else 156.dp)
+                    Spacer(Modifier.height(8.dp))
+                }
+                MinimalSeekPillCard(
+                    liveDisplayMs = liveDisplayMs,
+                    targetMs = target,
+                    snapped = snapped,
+                    big = big,
+                )
             }
         }
 

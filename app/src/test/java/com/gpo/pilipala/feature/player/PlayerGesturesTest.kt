@@ -96,9 +96,9 @@ class PlayerGesturesTest {
         val justPast = computeSeekDeltaMs(5.1f * density, widthPx, density, longDuration)
         assertTrue("Expected smooth transition past deadzone, got $justPast", justPast in 1L..30L)
 
-        // 100dp past deadzone (105dp total) on long video -> 100 * 110ms = 11_000ms.
-        assertEquals(11_000L, computeSeekDeltaMs(105f * density, widthPx, density, longDuration))
-        assertEquals(-11_000L, computeSeekDeltaMs(-105f * density, widthPx, density, longDuration))
+        // 100dp past deadzone (105dp total) on long video -> 100 * 220ms = 22_000ms.
+        assertEquals(22_000L, computeSeekDeltaMs(105f * density, widthPx, density, longDuration))
+        assertEquals(-22_000L, computeSeekDeltaMs(-105f * density, widthPx, density, longDuration))
 
         // Short video (30s) on 400dp width: (30_000 * 0.65) / 400 = 48.75 ms/dp (< 110).
         val shortDelta = computeSeekDeltaMs(105f * density, widthPx, density, durationMs = 30_000L)
@@ -194,5 +194,191 @@ class PlayerGesturesTest {
         assertEquals(0f, swipeEnterChromeAlpha(1f / 3f), 1e-4f)
         assertEquals(0f, swipeEnterChromeAlpha(1f), 1e-6f)
         assertEquals(1f, swipeEnterChromeAlpha(-0.2f), 1e-6f)
+    }
+
+    private fun dragSnap(liveMs: Long = 100_000L) =
+        SeekSnap(carry = true).apply { begin(liveMs, liveMs, captureMs = 2_000L, breakawayMs = 2_800L, durationMs = 600_000L) }
+
+    @Test
+    fun seekSnapFirstExcursionIsFreeEvenWithinTwoSeconds() {
+        val snap = dragSnap()
+        // Not armed yet: a +1.5 s nudge (inside the 2 s capture) stays a real seek target.
+        assertEquals(SnapNone, snap.move(101_500L, liveMs = 100_000L))
+        assertFalse(snap.snapped)
+        assertFalse(snap.armed)
+        // Easing back to +0.5 s inside the first excursion: still free.
+        assertEquals(SnapNone, snap.move(100_500L, liveMs = 100_000L))
+        assertFalse(snap.snapped)
+        assertEquals(100_500L, snap.targetMs)
+        // Reaching 2 s away arms it.
+        snap.move(102_000L, liveMs = 100_000L)
+        assertTrue(snap.armed)
+        assertFalse(snap.snapped)
+    }
+
+    @Test
+    fun seekSnapCatchesLiveUnderTwoSecondsOnTheWayBackAndLetsGoPastHysteresis() {
+        val snap = dragSnap()
+        snap.move(105_000L, liveMs = 100_000L)
+        // Exactly 2 s back is not yet "under 2 s".
+        assertEquals(SnapNone, snap.move(102_000L, liveMs = 100_000L))
+        // +1.9 s: the playing position snaps onto the target, which stays where the finger put it.
+        assertEquals(SnapCaught, snap.move(101_900L, liveMs = 100_000L))
+        assertTrue(snap.snapped)
+        assertEquals(1_900L, snap.offsetMs)
+        assertEquals(101_900L, snap.targetAt(100_000L))
+        // Finger travel up to the breakaway keeps it snapped.
+        assertEquals(SnapNone, snap.move(102_700L, liveMs = 100_000L))
+        assertTrue(snap.snapped)
+        // Past it, it lets go and the target is a seek again.
+        assertEquals(SnapReleased, snap.move(102_900L, liveMs = 100_000L))
+        assertFalse(snap.snapped)
+        assertEquals(102_900L, snap.targetMs)
+
+        // A fast flick straight across the playing position snaps too.
+        val flick = dragSnap()
+        flick.move(104_000L, liveMs = 100_000L)
+        assertEquals(SnapCaught, flick.move(97_500L, liveMs = 100_000L))
+    }
+
+    @Test
+    fun seekSnapCatchesPlaybackRunningUpToAHeldTargetAndCarriesIt() {
+        // Dragged to +5 s, then held still while the video plays on.
+        val snap = dragSnap()
+        snap.move(105_000L, liveMs = 100_000L)
+        var live = 100_000L
+        var caughtAt = -1L
+        while (live < 106_000L) {
+            live += 16L
+            if (snap.tick(live) == SnapCaught) {
+                caughtAt = live
+                break
+            }
+        }
+        // Caught as playback comes within 2 s, never reaching "+1 s then -1 s".
+        assertTrue(caughtAt in 103_000L..103_100L)
+        assertTrue(snap.snapped)
+        // While snapped the target travels with playback: it can never fall behind into a rewind.
+        repeat(400) { live += 16L; assertEquals(SnapNone, snap.tick(live)) }
+        assertTrue(snap.snapped)
+        assertEquals(live + snap.offsetMs, snap.targetAt(live))
+        assertTrue(snap.targetAt(live) > live)
+    }
+
+    @Test
+    fun seekSnapCatchesPlaybackPassingAnUnarmedNudge() {
+        // A +1 s nudge held still: not armed, but playback running into it still snaps.
+        val snap = dragSnap()
+        snap.move(101_000L, liveMs = 100_000L)
+        var live = 100_000L
+        var step = SnapNone
+        while (step == SnapNone && live < 102_000L) {
+            live += 16L
+            step = snap.tick(live)
+        }
+        assertEquals(SnapCaught, step)
+        assertTrue(live in 101_000L..101_016L)
+    }
+
+    @Test
+    fun barSnapKeepsTheTargetUnderTheFinger() {
+        val bar = SeekSnap(carry = false).apply { begin(100_000L, 105_000L, 2_000L, 2_800L, 600_000L) }
+        assertTrue(bar.armed)
+        assertEquals(SnapCaught, bar.move(101_500L, liveMs = 100_000L))
+        // Playback moves on while snapped: the target stays where the finger is.
+        bar.tick(103_000L)
+        assertEquals(101_500L, bar.targetAt(103_000L))
+    }
+
+    @Test
+    fun seekSnapTickAfterEndNeverResurrectsPreview() {
+        val snap = dragSnap()
+        snap.move(105_000L, liveMs = 100_000L)
+        assertFalse(snap.snapped)
+        // Simulate release commit: end() runs before seekTo(105_000L).
+        snap.end()
+        assertFalse(snap.active)
+        assertEquals(SnapNone, snap.tick(105_000L))
+        assertFalse(snap.snapped)
+    }
+
+    @Test
+    fun seekCaptureIsTwoSecondsOnNormalVideosAndShrinksOnShortClips() {
+        val density = 3f
+        val widthPx = 1200 // 400dp
+        val msPerPx = seekSensitivityMsPerPx(widthPx, density, 460_000L) // 220 ms/dp
+        val capture = seekCaptureMs(460_000L, msPerPx, density)
+        assertEquals(2_000L, capture)
+        assertTrue(seekBreakawayMs(capture, msPerPx, density) > capture)
+
+        // A 15 s clip: a tenth of it (1.5 s), never more than 18dp of travel.
+        val shortMsPerPx = seekSensitivityMsPerPx(widthPx, density, 15_000L)
+        val shortCapture = seekCaptureMs(15_000L, shortMsPerPx, density)
+        assertTrue(shortCapture <= 1_500L)
+        assertTrue(shortCapture <= (SeekMaxCaptureDp * density * shortMsPerPx).toLong())
+
+        // On the bar of a long video the snap is at least 3dp wide.
+        val track = trackSeekCaptureMs(1_200_000L, 1000f, density)
+        assertTrue(track >= (SeekTrackMinCaptureDp * density * 1_200_000L / 1000f).toLong())
+    }
+
+    @Test
+    fun dualSeekGeometrySplitsForwardRewindAndTucksOverlappingLiveStem() {
+        // Forward seek: live 0.25 -> target 0.65 on 1000px track
+        val fwd = computeDualSeekGeometry(
+            widthPx = 1000f,
+            liveFrac = 0.25f,
+            targetFrac = 0.65f,
+            handleHalfPx = 6f,
+            handleGapPx = 9f,
+            liveStemHalfPx = 3.75f,
+            liveGapPx = 6f,
+            tuckPaddingPx = 6f,
+        )
+        assertFalse(fwd.isRewind)
+        assertTrue(fwd.showLiveStem)
+        assertEquals(250f - 3.75f - 6f, fwd.solidEndX, 1e-3f)
+        assertEquals(250f + 3.75f + 6f, fwd.bridgeStartX, 1e-3f)
+        assertEquals(650f - 6f - 9f, fwd.bridgeEndX, 1e-3f)
+
+        // Rewind seek: live 0.65 -> target 0.25 on 1000px track
+        val rew = computeDualSeekGeometry(
+            widthPx = 1000f,
+            liveFrac = 0.65f,
+            targetFrac = 0.25f,
+            handleHalfPx = 6f,
+            handleGapPx = 9f,
+            liveStemHalfPx = 3.75f,
+            liveGapPx = 6f,
+            tuckPaddingPx = 6f,
+        )
+        assertTrue(rew.isRewind)
+        assertTrue(rew.showLiveStem)
+        assertEquals(250f - 6f - 9f, rew.solidEndX, 1e-3f)
+        assertEquals(250f + 6f + 9f, rew.bridgeStartX, 1e-3f)
+        assertEquals(650f - 3.75f - 6f, rew.bridgeEndX, 1e-3f)
+
+        // Overlap/snapped within cutout radius: live stem tucks away
+        val tucked = computeDualSeekGeometry(
+            widthPx = 1000f,
+            liveFrac = 0.50f,
+            targetFrac = 0.505f,
+            handleHalfPx = 6f,
+            handleGapPx = 9f,
+            liveStemHalfPx = 3.75f,
+            liveGapPx = 6f,
+            tuckPaddingPx = 6f,
+        )
+        assertFalse(tucked.showLiveStem)
+    }
+
+    @Test
+    fun formatSeekDeltaFormatsCurrentSecondsAndMinutes() {
+        assertEquals("当前进度", formatSeekDelta(0L))
+        assertEquals("+1 秒", formatSeekDelta(200L))
+        assertEquals("+12 秒", formatSeekDelta(12_100L))
+        assertEquals("-8 秒", formatSeekDelta(-8_200L))
+        assertEquals("+1:25", formatSeekDelta(85_000L))
+        assertEquals("-2:05", formatSeekDelta(-125_000L))
     }
 }

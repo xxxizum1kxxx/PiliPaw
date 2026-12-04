@@ -36,13 +36,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -72,9 +75,11 @@ import com.gpo.pilipala.ui.theme.withTabularFigures
 import com.gpo.yoin.symbols.YoinSymbols
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sign
 import kotlin.math.tanh
 
@@ -96,9 +101,20 @@ private val MinLevelSpan = 220.dp
 private val MaxLevelSpan = 320.dp
 private val LockCornerPlate = Color.Black.copy(alpha = 0.5f)
 
-internal const val SeekBaseMsPerDp = 110f
+internal const val SeekBaseMsPerDp = 220f
 internal const val SeekMinMsPerDp = 35f
 internal const val SeekOriginDeadzoneDp = 5f
+/** Coming back this close to the playing position snaps it onto the drag target (cancels the seek). */
+internal const val SeekCaptureMs = 2_000L
+
+/** The snap never reaches further than this on screen (short clips, where 2 s is a long way). */
+internal const val SeekMaxCaptureDp = 18f
+
+/** On the seek bar a snap is at least this wide, so it can be hit on a long video. */
+internal const val SeekTrackMinCaptureDp = 3f
+
+/** A snap lets go this much further out than it catches, so it does not chatter. */
+internal const val SeekHysteresisDp = 4f
 
 /** State rendered by [PlayerLevelHud]. */
 @Immutable
@@ -187,6 +203,167 @@ internal fun stepDraggedLevel(
     }
     val fraction = tanh((newOver / (spanPx * 0.16f)).toDouble()).toFloat()
     return LevelStepResult(level, newOver, fraction)
+}
+
+internal fun seekSensitivityMsPerPx(widthPx: Int, density: Float, durationMs: Long): Float {
+    if (durationMs <= 0L || widthPx <= 0 || density <= 0f) return 0f
+    val widthDp = (widthPx / density).coerceAtLeast(1f)
+    val msPerDp = minOf(SeekBaseMsPerDp, (durationMs * 0.65f) / widthDp).coerceAtLeast(SeekMinMsPerDp)
+    return msPerDp / density
+}
+
+/**
+ * How close (ms) the drag target has to come back to the playing position to snap: 2 s, less
+ * on a short clip (a tenth of it) and never more than [SeekMaxCaptureDp] of finger travel.
+ */
+internal fun seekCaptureMs(durationMs: Long, msPerPx: Float, density: Float): Long {
+    if (durationMs <= 0L || msPerPx <= 0f || density <= 0f) return 0L
+    val byTime = minOf(SeekCaptureMs, durationMs / 10)
+    val byTravel = (SeekMaxCaptureDp * density * msPerPx).toLong()
+    return minOf(byTime, byTravel).coerceAtLeast(1L)
+}
+
+/** Where a snap lets go again: [SeekHysteresisDp] of finger travel past [captureMs]. */
+internal fun seekBreakawayMs(captureMs: Long, msPerPx: Float, density: Float): Long =
+    captureMs + (SeekHysteresisDp * density * msPerPx).toLong().coerceAtLeast(1L)
+
+/** [seekCaptureMs] for the seek bar itself, at least [SeekTrackMinCaptureDp] wide. */
+internal fun trackSeekCaptureMs(durationMs: Long, widthPx: Float, density: Float): Long {
+    if (durationMs <= 0L || widthPx <= 0f || density <= 0f) return 0L
+    val msPerPx = durationMs / widthPx
+    return maxOf(seekCaptureMs(durationMs, msPerPx, density), (SeekTrackMinCaptureDp * density * msPerPx).toLong())
+}
+
+/** What a [SeekSnap] step did: 0 nothing, -1 the playing position snapped onto the target, 1 it let go. */
+internal const val SnapNone = 0
+internal const val SnapCaught = -1
+internal const val SnapReleased = 1
+
+/**
+ * The seek snap. The drag target follows the finger and never jumps; what snaps is the playing
+ * position, onto the target, and a release while snapped keeps playing where it is (no seek).
+ *
+ * - The first way out is free: a target still inside [captureMs] of where it started seeks.
+ * - Once the target has been [captureMs] or more away ([armed]), the two coming back within
+ *   [captureMs] of each other snaps, whether the finger brings the target back or playback
+ *   catches up with a target held still. Playback running into the target always snaps.
+ * - While snapped, finger travel moves the target relative to playback ([offsetMs]); past
+ *   [breakawayMs] it lets go again.
+ *
+ * [carry]: the target is the picture drag's (relative): while snapped it travels with playback,
+ * so it can never fall behind and turn into a rewind. Without it the target is the finger's
+ * place on a seek bar and stays there.
+ */
+internal class SeekSnap(private val carry: Boolean) {
+    var active = false
+        private set
+
+    /** Where a release seeks to while not snapped (ms). */
+    var targetMs = 0L
+        private set
+    var snapped = false
+        private set
+    var armed = false
+        private set
+
+    /** Target minus playing position while snapped. */
+    var offsetMs = 0L
+        private set
+
+    private var lastOffMs = 0L
+    private var captureMs = 0L
+    private var breakawayMs = 0L
+    private var durationMs = 0L
+
+    fun begin(liveMs: Long, targetMs: Long, captureMs: Long, breakawayMs: Long, durationMs: Long) {
+        this.captureMs = captureMs
+        this.breakawayMs = breakawayMs
+        this.durationMs = durationMs
+        this.targetMs = targetMs.coerceIn(0L, durationMs)
+        active = true
+        snapped = false
+        offsetMs = 0L
+        lastOffMs = this.targetMs - liveMs
+        armed = abs(lastOffMs) >= captureMs
+    }
+
+    /** Stops ticking synchronously on gesture end so a commit seek can never trigger a late SnapCaught. */
+    fun end() {
+        active = false
+        snapped = false
+        armed = false
+        offsetMs = 0L
+    }
+
+    /** The target as drawn now: carried along with playback while snapped ([carry]). */
+    fun targetAt(liveMs: Long): Long =
+        if (snapped && carry) (liveMs + offsetMs).coerceIn(0L, durationMs) else targetMs
+
+    /** The finger moved the target to [newTargetMs]. */
+    fun move(newTargetMs: Long, liveMs: Long): Int {
+        if (!active) return SnapNone
+        val target = newTargetMs.coerceIn(0L, durationMs)
+        if (snapped) {
+            offsetMs += target - targetAt(liveMs)
+            if (!carry) targetMs = target
+            if (abs(offsetMs) > breakawayMs) {
+                snapped = false
+                armed = true
+                if (carry) targetMs = (liveMs + offsetMs).coerceIn(0L, durationMs)
+                lastOffMs = targetMs - liveMs
+                return SnapReleased
+            }
+            if (carry) targetMs = targetAt(liveMs)
+            return SnapNone
+        }
+        targetMs = target
+        return evaluate(liveMs, byPlayback = false)
+    }
+
+    /** Playback moved on (call once a frame while seeking). */
+    fun tick(liveMs: Long): Int {
+        if (!active) return SnapNone
+        if (snapped) {
+            if (carry) targetMs = targetAt(liveMs)
+            return SnapNone
+        }
+        return evaluate(liveMs, byPlayback = true)
+    }
+
+    private fun evaluate(liveMs: Long, byPlayback: Boolean): Int {
+        val off = targetMs - liveMs
+        val prevOff = lastOffMs
+        lastOffMs = off
+        val dist = abs(off)
+        val wasArmed = armed
+        if (dist >= captureMs) armed = true
+        val crossed = prevOff != 0L && (off == 0L || (prevOff > 0L) != (off > 0L))
+        val approaching = dist < abs(prevOff)
+        val catches = when {
+            // Playback ran into the held target: whatever happens next would be a rewind.
+            byPlayback && crossed -> true
+            !wasArmed -> false
+            crossed -> dist <= breakawayMs
+            else -> approaching && dist < captureMs
+        }
+        if (!catches) return SnapNone
+        snapped = true
+        armed = true
+        offsetMs = off
+        return SnapCaught
+    }
+}
+
+internal fun formatSeekDelta(deltaMs: Long): String {
+    if (deltaMs == 0L) return "当前进度"
+    val sign = if (deltaMs > 0L) "+" else "-"
+    val absMs = abs(deltaMs)
+    return if (absMs < 60_000L) {
+        val sec = ((absMs + 500L) / 1000L).coerceAtLeast(1L)
+        "$sign$sec 秒"
+    } else {
+        "$sign${clock(absMs)}"
+    }
 }
 
 /**
@@ -294,7 +471,7 @@ internal class PlayerSeekCallbacks(
     val durationMs: () -> Long,
     val exactPositionMs: () -> Long,
     val chapterAt: (Long) -> Chapter?,
-    val onPreview: (targetMs: Long, deltaMs: Long) -> Unit,
+    val onPreview: (targetMs: Long, snappedToLive: Boolean, snapOffsetMs: Long, transition: Int) -> Unit,
     val onClear: () -> Unit,
     val onCommit: (targetMs: Long) -> Unit,
     val doubleTapActive: () -> Boolean,
@@ -361,6 +538,23 @@ internal fun Modifier.playerSurfaceGestures(
     val hasDoubleTapOverride = onDoubleTapOverride != null
     val hasSeek = seek != null
     val hasHold = hold != null
+
+    // The drag seek's snap, also stepped once a frame by playback while a seek drag lasts, so a
+    // target held still is caught when playback runs up to it (and never turns into a rewind).
+    val seekSnap = remember { SeekSnap(carry = true) }
+    var seekTicking by remember { mutableStateOf(false) }
+    LaunchedEffect(seekTicking) {
+        if (!seekTicking) return@LaunchedEffect
+        while (seekTicking && seekSnap.active) {
+            withFrameMillis { }
+            if (!seekTicking || !seekSnap.active) break
+            val s = latestSeek ?: continue
+            val step = seekSnap.tick(s.exactPositionMs())
+            if (step == SnapNone || !seekTicking || !seekSnap.active) continue
+            if (step == SnapCaught) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+            s.onPreview(seekSnap.targetMs, seekSnap.snapped, seekSnap.offsetMs, step)
+        }
+    }
 
     return this
         .pointerInput(locked, minimal, hasDoubleTapOverride, hasSeek) {
@@ -465,11 +659,8 @@ internal fun Modifier.playerSurfaceGestures(
                 val canSeekNow = s != null && s.durationMs() > 0L
                 val startX = down.position.x
                 var axis = if (minimal) DragAxis.Seek else DragAxis.None
-                var seekBase = 0L
                 var seekDuration = 0L
-                var seekTargetMs = 0L
-                var seekDeltaMs = 0L
-                var seekDragX = 0f
+                var seekMsPerPx = 0f
                 var lastChapter: Chapter? = null
                 var lastSeekEdge = 0
 
@@ -495,10 +686,17 @@ internal fun Modifier.playerSurfaceGestures(
                         axis = DragAxis.None
                         return
                     }
-                    seekBase = s.exactPositionMs()
-                    seekTargetMs = seekBase
-                    seekDeltaMs = 0L
-                    seekDragX = 0f
+                    val seekBase = s.exactPositionMs().coerceIn(0L, seekDuration)
+                    seekMsPerPx = seekSensitivityMsPerPx(size.width, density.density, seekDuration)
+                    val captureMs = seekCaptureMs(seekDuration, seekMsPerPx, density.density)
+                    seekSnap.begin(
+                        liveMs = seekBase,
+                        targetMs = seekBase,
+                        captureMs = captureMs,
+                        breakawayMs = seekBreakawayMs(captureMs, seekMsPerPx, density.density),
+                        durationMs = seekDuration,
+                    )
+                    seekTicking = true
                     lastChapter = s.chapterAt(seekBase)
                     lastSeekEdge = when {
                         seekBase <= 0L -> -1
@@ -552,23 +750,36 @@ internal fun Modifier.playerSurfaceGestures(
                     change.consume()
                     when (axis) {
                         DragAxis.Seek -> if (s != null && seekDuration > 0L) {
-                            seekDragX += drag.x
-                            seekDeltaMs = computeSeekDeltaMs(seekDragX, size.width, density.density, seekDuration)
-                            seekTargetMs = (seekBase + seekDeltaMs).coerceIn(0L, seekDuration)
-                            s.onPreview(seekTargetMs, seekTargetMs - seekBase)
-                            val ch = s.chapterAt(seekTargetMs)
-                            if (ch != lastChapter) {
-                                lastChapter = ch
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                            val liveMs = s.exactPositionMs().coerceIn(0L, seekDuration)
+                            val step = seekSnap.move(
+                                newTargetMs = seekSnap.targetAt(liveMs) + (drag.x * seekMsPerPx).roundToLong(),
+                                liveMs = liveMs,
+                            )
+                            if (step == SnapReleased) {
+                                rich.scrubTick()
+                            } else if (step == SnapCaught) {
+                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                             }
-                            val edge = when {
-                                seekTargetMs <= 0L -> -1
-                                seekTargetMs >= seekDuration -> 1
-                                else -> 0
-                            }
-                            if (edge != lastSeekEdge) {
-                                lastSeekEdge = edge
-                                if (edge != 0) rich.boundaryBump()
+                            val seekTargetMs = seekSnap.targetMs
+                            s.onPreview(seekTargetMs, seekSnap.snapped, seekSnap.offsetMs, step)
+                            if (!seekSnap.snapped) {
+                                val ch = s.chapterAt(seekTargetMs)
+                                if (ch != lastChapter) {
+                                    lastChapter = ch
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                }
+                                val edge = when {
+                                    seekTargetMs <= 0L -> -1
+                                    seekTargetMs >= seekDuration -> 1
+                                    else -> 0
+                                }
+                                if (edge != lastSeekEdge) {
+                                    lastSeekEdge = edge
+                                    if (edge != 0) rich.boundaryBump()
+                                }
+                            } else {
+                                lastChapter = s.chapterAt(liveMs)
+                                lastSeekEdge = 0
                             }
                         }
                         DragAxis.Volume -> {
@@ -645,8 +856,14 @@ internal fun Modifier.playerSurfaceGestures(
                         onDrag(c, if (minimal) Offset(c.positionChange().x, 0f) else c.positionChange())
                     }
                 } finally {
-                    if (ended && axis == DragAxis.Seek && s != null && seekDuration > 0L && seekDeltaMs != 0L) {
-                        s.onCommit(seekTargetMs)
+                    val commitSeek = ended && axis == DragAxis.Seek && s != null && seekDuration > 0L && !seekSnap.snapped
+                    val commitTargetMs = seekSnap.targetMs
+                    if (axis == DragAxis.Seek) {
+                        seekSnap.end()
+                        seekTicking = false
+                    }
+                    if (commitSeek) {
+                        s?.onCommit(commitTargetMs)
                         haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                     }
                     s?.onClear()
