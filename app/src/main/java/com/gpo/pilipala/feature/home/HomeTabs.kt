@@ -44,6 +44,8 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.ui.components.VideoItem
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
@@ -127,6 +130,7 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
     val scope = rememberCoroutineScope()
     val headerSpring = YoinMotion.defaultSpatialSpec<Float>()
     var menu by remember { mutableStateOf<VideoItem?>(null) }
+    val rcmdSource by AppSettings.rcmdSource.state.collectAsState()
     val single = homeSingleColumn()
     val columns = homeVideoColumns()
     val hSpacing = if (single) 16.dp else 12.dp
@@ -139,7 +143,25 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
             val gridWidth = maxWidth - PageMargin * 2 - hSpacing * (columns - 1)
             ((gridWidth / columns) - 8.dp).roundToPx().coerceAtLeast(0)
         }
-        val arranged = remember(vm.feed.items, vm.feed.lastSeenAnchorKey, columns, single, cardTextWidthPx, titleStyle) {
+        val titleIsTall = remember(measurer, titleStyle, cardTextWidthPx) {
+            { item: VideoItem ->
+                measurer.measure(
+                    item.title,
+                    titleStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 2,
+                    constraints = Constraints(maxWidth = cardTextWidthPx),
+                ).lineCount >= 2
+            }
+        }
+        SideEffect {
+            vm.updateLayoutMetrics(
+                columns = columns,
+                single = single,
+                isTall = if (!single && columns > 1 && cardTextWidthPx > 0) titleIsTall else null,
+            )
+        }
+        val arranged = remember(vm.feed.items, vm.feed.lastSeenAnchorKey, columns, single, cardTextWidthPx, titleStyle, rcmdSource) {
             val raw = vm.feed.items
             val ak = vm.feed.lastSeenAnchorKey
             val split = if (!single && columns > 1 && cardTextWidthPx > 0 && ak != null) {
@@ -147,16 +169,16 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
             } else {
                 -1
             }
-            if (split > 0) {
+            if (rcmdSource == "web") {
+                val compact = if (!single && columns > 1 && cardTextWidthPx > 0) {
+                    compactRowIndices(raw, columns, split, titleIsTall)
+                } else {
+                    emptySet()
+                }
+                ArrangedSlice(raw, compact)
+            } else if (split > 0) {
                 val freshArranged = arrangeSliceByRowHeight(raw.subList(0, split), columns) { item ->
-                    (item.reason.isNotEmpty() && item.ownerName.isNotEmpty()) ||
-                        measurer.measure(
-                            item.title,
-                            titleStyle,
-                            overflow = TextOverflow.Ellipsis,
-                            maxLines = 2,
-                            constraints = Constraints(maxWidth = cardTextWidthPx),
-                        ).lineCount >= 2
+                    (item.reason.isNotEmpty() && item.ownerName.isNotEmpty()) || titleIsTall(item)
                 }
                 ArrangedSlice(freshArranged.items + raw.subList(split, raw.size), freshArranged.compactIndices)
             } else {
@@ -217,14 +239,24 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
     }
     menu?.let { item ->
         val ref = vm.appRef(item)
+        val reasons = if (ref != null) {
+            ref.reasons.map { reason -> DeclineReason(reason.name, feedback = reason.feedback) { FeedActions.dislikeApp(ref, reason) } }
+        } else if (rcmdSource == "web" && item.bvid.isNotEmpty()) {
+            var itemTags by remember(item.bvid) { mutableStateOf(WebTagCache.getCached(item.bvid).orEmpty()) }
+            LaunchedEffect(item.bvid) {
+                if (itemTags.isEmpty()) itemTags = WebTagCache.getOrFetch(item.bvid)
+            }
+            listOf(DeclineReason("隐藏此视频") {}) +
+                itemTags.map { tag -> DeclineReason("不想看标签：$tag") { RcmdTagRules.add(tag) } }
+        } else {
+            emptyList()
+        }
         FeedCardSheet(
             item = item,
             onDismiss = { menu = null },
             onRemove = { vm.remove(item) },
             dislike = ref?.let { r -> suspend { FeedActions.dislikeApp(r) } },
-            declineReasons = ref?.let { r ->
-                r.reasons.map { reason -> DeclineReason(reason.name, feedback = reason.feedback) { FeedActions.dislikeApp(r, reason) } }
-            }.orEmpty(),
+            declineReasons = reasons,
         )
     }
 }

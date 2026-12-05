@@ -71,10 +71,14 @@ import com.gpo.pilipala.ui.shell.ShellSection
 import com.gpo.pilipala.ui.shell.ShellSections
 import com.gpo.pilipala.feature.home.AppAccessKey
 import com.gpo.pilipala.feature.home.AppAuth
+import com.gpo.pilipala.feature.home.RcmdBlockedTags
+import com.gpo.pilipala.feature.home.RcmdBlockedTagsSheet
 import com.gpo.pilipala.feature.home.RcmdExemptFollowed
 import com.gpo.pilipala.feature.home.RcmdKeepOnRefresh
 import com.gpo.pilipala.feature.home.RcmdMinDuration
 import com.gpo.pilipala.feature.home.RcmdMinLikeRatio
+import com.gpo.pilipala.feature.home.RcmdTagRules
+import com.gpo.pilipala.feature.home.RcmdWebDisplayCount
 import com.gpo.pilipala.feature.live.LiveDefaultQn
 import com.gpo.pilipala.feature.live.LiveQnNames
 import com.gpo.pilipala.feature.player.DanmakuBlockLevel
@@ -659,6 +663,10 @@ private fun ColumnScope.DanmakuBody() {
 @Composable
 private fun ColumnScope.RecommendBody() {
     val source by AppSettings.rcmdSource.state.collectAsState()
+    val webDisplayCount by RcmdWebDisplayCount.state.collectAsState()
+    val blockedTagsRaw by RcmdBlockedTags.state.collectAsState()
+    val blockedTagCount = remember(blockedTagsRaw) { RcmdTagRules.parse(blockedTagsRaw).size }
+    var tagsSheetOpen by remember { mutableStateOf(false) }
     val minDuration by RcmdMinDuration.state.collectAsState()
     val minLikeRatio by RcmdMinLikeRatio.state.collectAsState()
     val exemptFollowed by RcmdExemptFollowed.state.collectAsState()
@@ -678,6 +686,17 @@ private fun ColumnScope.RecommendBody() {
                 selected = source,
                 onSelect = { AppSettings.set(AppSettings.rcmdSource, it) },
             )
+        }
+        if (source == "web") {
+            item {
+                SettingsToggleItem(
+                    title = "单次推荐数量",
+                    icon = YoinSymbols.Playlist,
+                    choices = SettingsChoices.rcmdWebDisplayCount,
+                    selected = webDisplayCount,
+                    onSelect = { AppSettings.set(RcmdWebDisplayCount, it) },
+                )
+            }
         }
         if (source == "app" && user != null) {
             item {
@@ -709,6 +728,19 @@ private fun ColumnScope.RecommendBody() {
         }
     }
     SettingsGroup("过滤") {
+        if (source == "web") {
+            item {
+                SettingsItem(
+                    title = "屏蔽标签",
+                    icon = YoinSymbols.Block,
+                    onClick = { tagsSheetOpen = true },
+                    trailing = {
+                        ValueLabel(if (blockedTagCount > 0) "$blockedTagCount 个" else "无")
+                        Icon(YoinSymbols.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    },
+                )
+            }
+        }
         item {
             SettingsChoiceItem(
                 title = "视频时长",
@@ -737,6 +769,9 @@ private fun ColumnScope.RecommendBody() {
                 icon = YoinSymbols.PersonCheck,
             )
         }
+    }
+    if (tagsSheetOpen) {
+        RcmdBlockedTagsSheet(onDismiss = { tagsSheetOpen = false })
     }
 }
 

@@ -328,7 +328,7 @@ internal object HomeApi {
         return data.str("show_name").ifEmpty { data.str("name") }
     }
 
-    suspend fun rcmdWeb(freshIdx: Int, ps: Int = 20): List<VideoItem> {
+    suspend fun rcmdWebCandidates(freshIdx: Int, ps: Int = WebRcmdFetchSize): List<WebRcmdCandidate> {
         val data = BiliClient.getData(
             "/x/web-interface/wbi/index/top/feed/rcmd",
             mapOf(
@@ -342,13 +342,19 @@ internal object HomeApi {
             ),
             wbi = true,
         ).asObj
+        val blocked = Blacklist.mids.value
         return data.arr("item").objects()
             .mapNotNull { it.toWebRcmd() }
-            .filter { (item, followed) -> keepRcmd(item, followed) }
-            .map { it.first }
-            .withoutBlocked()
-            .withMutualBadges()
+            .filter { (item, followed) ->
+                keepRcmd(item, followed) && (item.ownerMid <= 0 || item.ownerMid !in blocked)
+            }
+            .map { (item, followed) -> WebRcmdCandidate(item, followed) }
     }
+
+    suspend fun enrichWebRcmd(items: List<VideoItem>): List<VideoItem> = items.withMutualBadges()
+
+    suspend fun rcmdWeb(freshIdx: Int, ps: Int = WebRcmdFetchSize): List<VideoItem> =
+        enrichWebRcmd(rcmdWebCandidates(freshIdx, ps).map { it.item })
 
     class AppRcmdPage(val items: List<VideoItem>, val refs: List<AppFeedRef>, val nextIdx: Long)
 
