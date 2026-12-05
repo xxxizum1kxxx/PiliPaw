@@ -1,5 +1,7 @@
 package com.gpo.pilipala.feature.home
 
+import com.gpo.pilipala.ui.components.seam.SeamFlow
+import com.gpo.pilipala.ui.components.seam.rememberSeamFlow
 import com.gpo.pilipala.ui.components.seam.seamViewport
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -302,7 +304,7 @@ internal fun <T> PagedGrid(
     reselect: Flow<Unit>? = null,
     headerBehavior: TopAppBarScrollBehavior? = null,
     anchorKey: Any? = null,
-    anchorBanner: (@Composable LazyGridItemScope.() -> Unit)? = null,
+    anchorBanner: (@Composable LazyGridItemScope.(SeamFlow) -> Unit)? = null,
     header: (LazyGridScope.() -> Unit)? = null,
     itemContent: @Composable LazyGridItemScope.(index: Int, item: T) -> Unit,
 ) {
@@ -330,12 +332,13 @@ internal fun <T> PagedGrid(
             FeedPhase.Loading -> LoadingState(Modifier.padding(bottom = bottom).splashReveal())
             FeedPhase.Error -> ErrorState(pager.error.orEmpty(), Modifier.padding(bottom = bottom), onRetry = onRefresh)
             FeedPhase.Content -> {
+                val seamFlow = rememberSeamFlow()
                 LoadMoreEffect(state) { pager.loadMore() }
                 RefreshBox(isRefreshing = pager.refreshing, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         state = state,
-                        modifier = Modifier.fillMaxSize().seamViewport(state),
+                        modifier = Modifier.fillMaxSize().seamViewport(state, flow = seamFlow),
                         contentPadding = PaddingValues(
                             start = horizontalPadding,
                             end = horizontalPadding,
@@ -362,7 +365,7 @@ internal fun <T> PagedGrid(
                                     itemContent(i, it)
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "last_seen_banner", contentType = "banner") {
-                                    banner()
+                                    banner(seamFlow)
                                 }
                                 itemsIndexed(pager.items.subList(split, pager.items.size), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
                                     itemContent(split + i, it)

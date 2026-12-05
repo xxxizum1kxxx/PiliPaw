@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FeedPagerPrependTest {
@@ -149,5 +150,48 @@ class FeedPagerPrependTest {
         settle()
         assertEquals(listOf("o1", "o2", "o3"), pager.items)
         assertNull(pager.lastSeenAnchorKey)
+    }
+
+    @Test
+    fun inwardWaveTrackerAdvancesMonotonicallyForBothScrollDirectionsAndStaysStillAtRest() {
+        val tracker = InwardWaveTracker()
+        // Initial read anchors baseline without jumping phase
+        assertEquals(0f, tracker.advance(followerPx = 120f, phaseTravelPx = 100f), 1e-4f)
+        // Scrolling down (+25px) advances inward phase by 0.25 cycles
+        assertEquals(0.25f, tracker.advance(followerPx = 145f, phaseTravelPx = 100f), 1e-4f)
+        // Scrolling back up (-30px) still advances inward phase (+0.30 -> 0.55 cycles)
+        assertEquals(0.55f, tracker.advance(followerPx = 115f, phaseTravelPx = 100f), 1e-4f)
+        // Repeated draw at rest does not change phase
+        assertEquals(0.55f, tracker.advance(followerPx = 115f, phaseTravelPx = 100f), 1e-4f)
+        // Wraps cleanly within [0, 1)
+        assertEquals(0.15f, tracker.advance(followerPx = 175f, phaseTravelPx = 100f), 1e-4f)
+    }
+
+    @Test
+    fun inwardWaveEnvelopeVanishesAroundCenterAndOuterEdgesAndPeaksMidWing() {
+        val w = 400f
+        val cx = 200f
+        val innerClear = 60f
+        val fadeSpan = 40f
+        val outerFade = 20f
+
+        // Inside center label clear zone -> strictly 0
+        assertEquals(0f, inwardWaveEnvelope(200f, w, cx, innerClear, fadeSpan, outerFade), 1e-5f)
+        assertEquals(0f, inwardWaveEnvelope(145f, w, cx, innerClear, fadeSpan, outerFade), 1e-5f)
+        assertEquals(0f, inwardWaveEnvelope(255f, w, cx, innerClear, fadeSpan, outerFade), 1e-5f)
+
+        // At outer container edges -> strictly 0
+        assertEquals(0f, inwardWaveEnvelope(0f, w, cx, innerClear, fadeSpan, outerFade), 1e-5f)
+        assertEquals(0f, inwardWaveEnvelope(400f, w, cx, innerClear, fadeSpan, outerFade), 1e-5f)
+
+        // Mid-wing plateau (x = 60 left, x = 340 right) -> 1 and symmetric
+        val leftMid = inwardWaveEnvelope(60f, w, cx, innerClear, fadeSpan, outerFade)
+        val rightMid = inwardWaveEnvelope(340f, w, cx, innerClear, fadeSpan, outerFade)
+        assertEquals(1f, leftMid, 1e-5f)
+        assertEquals(leftMid, rightMid, 1e-5f)
+
+        // Mid-ramp (x = 120, halfway through [200 - 100, 200 - 60]) -> smooth 0.5
+        val rampMid = inwardWaveEnvelope(120f, w, cx, innerClear, fadeSpan, outerFade)
+        assertTrue(rampMid in 0.49f..0.51f)
     }
 }

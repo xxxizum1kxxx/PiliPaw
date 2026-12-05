@@ -2,9 +2,18 @@ package com.gpo.pilipala.feature.home
 
 import com.gpo.pilipala.feature.videomenu.DeclineReason
 import com.gpo.pilipala.ui.components.ReservedTitleColumn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,20 +32,24 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.gpo.pilipala.ui.components.VideoItem
@@ -78,9 +91,24 @@ import com.gpo.pilipala.ui.components.widthClass
 import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.pilipala.ui.theme.YoinContainerShapes
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
+import com.gpo.pilipala.ui.components.centered
+import com.gpo.pilipala.ui.components.inlineIconSize
+import com.gpo.pilipala.ui.components.seam.SeamFlow
+import com.gpo.pilipala.ui.components.seam.seamText
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 private val CoverShape = ContinuousRoundedCornerShape(12.dp)
 private val PageMargin = 16.dp
@@ -108,8 +136,8 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
             reselect = reselect,
             headerBehavior = headerBehavior,
             anchorKey = vm.feed.lastSeenAnchorKey,
-            anchorBanner = {
-                LastSeenBanner {
+            anchorBanner = { seamFlow ->
+                LastSeenBanner(seamFlow = seamFlow, refreshing = vm.feed.refreshing) {
                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
                     scope.launch {
                         launch {
@@ -147,43 +175,279 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
     }
 }
 
+private val LastSeenWaveLength = 24.dp
+private val LastSeenWaveStroke = 2.2.dp
+private val LastSeenWaveAmplitudeRest = 2.4.dp
+private val LastSeenWaveAmplitudeStretch = 4.2.dp
+private val LastSeenWavePhaseTravel = 88.dp
+private val LastSeenWaveClearGap = 6.dp
+private val LastSeenWaveFadeSpan = 48.dp
+private val LastSeenWaveOuterFade = 18.dp
+private val LastSeenWaveStep = 1.5.dp
+private const val LastSeenWavePeakAlpha = 0.56f
+private const val LastSeenWaveTau = (PI * 2.0).toFloat()
+private const val LastSeenRefreshPeriodMs = 720f
+
+/**
+ * Accumulates monotonic inward phase (in `[0, 1)` cycles) from [SeamFlow]'s trailing
+ * position (`travelPx - lagPx`). Scrolling either way advances both wave wings toward
+ * the center label and coasts smoothly to rest on the viewport's 0.5s afterglow, with
+ * zero frame wakeups once still.
+ */
+internal class InwardWaveTracker {
+    private var lastFollowerPx: Float = Float.NaN
+    var phaseCycles: Float = 0f
+        private set
+
+    fun advance(followerPx: Float, phaseTravelPx: Float): Float {
+        if (phaseTravelPx <= 0f) return phaseCycles
+        if (lastFollowerPx.isNaN()) {
+            lastFollowerPx = followerPx
+        } else {
+            val step = abs(followerPx - lastFollowerPx).coerceAtMost(phaseTravelPx * 8f)
+            lastFollowerPx = followerPx
+            if (step > 0f) {
+                phaseCycles = (phaseCycles + step / phaseTravelPx) % 1f
+            }
+        }
+        return phaseCycles
+    }
+}
+
+internal fun smoothstep01(edge0: Float, edge1: Float, x: Float): Float {
+    val span = edge1 - edge0
+    if (span <= 1e-4f) return if (x >= edge1) 1f else 0f
+    val t = ((x - edge0) / span).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+/**
+ * Amplitude envelope for the symmetric wave wings: 0 inside [innerClear] around [cx],
+ * rising over [fadeSpan], and tapering to 0 over [outerFade] at both outer edges.
+ */
+internal fun inwardWaveEnvelope(
+    x: Float,
+    width: Float,
+    cx: Float,
+    innerClear: Float,
+    fadeSpan: Float,
+    outerFade: Float,
+): Float {
+    val centerEnv = smoothstep01(innerClear, innerClear + fadeSpan, abs(x - cx))
+    val outerEnv = smoothstep01(0f, outerFade, minOf(x, width - x))
+    return centerEnv * outerEnv
+}
+
+/**
+ * MD3 Expressive wavy divider marking the boundary between newly prepended
+ * recommendations and retained ones: two symmetric sine wings flow inward with
+ * scroll speed ([SeamFlow]) and flatten + fade out around a bare center label.
+ * Only the center label is clickable so thumb scrolling on either side never
+ * misfires.
+ */
 @Composable
-private fun LazyGridItemScope.LastSeenBanner(onClick: () -> Unit) {
+private fun LazyGridItemScope.LastSeenBanner(
+    seamFlow: SeamFlow,
+    refreshing: Boolean,
+    onClick: () -> Unit,
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val textColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val labelStyle = MaterialTheme.typography.labelLarge.centered()
+    val iconSize = labelStyle.inlineIconSize()
+
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = YoinMotion.fastSpatialSpec(),
+        label = "lastSeenScale",
+    )
+    val pressCorner by animateDpAsState(
+        targetValue = if (pressed) 10.dp else 20.dp,
+        animationSpec = YoinMotion.fastSpatialSpec(),
+        label = "lastSeenCorner",
+    )
+    val refreshBoost by animateFloatAsState(
+        targetValue = if (refreshing) 0.75f else 0f,
+        animationSpec = YoinMotion.defaultEffectsSpec(),
+        label = "lastSeenBoost",
+    )
+    var refreshCycles by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(refreshing) {
+        if (!refreshing) return@LaunchedEffect
+        if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { now ->
+                if (lastNanos != 0L) {
+                    val dtMs = ((now - lastNanos) / 1_000_000f).coerceIn(0f, 50f)
+                    refreshCycles = (refreshCycles + dtMs / LastSeenRefreshPeriodMs) % 1f
+                }
+                lastNanos = now
+            }
+        }
+    }
+
+    var centerWidthPx by remember { mutableIntStateOf(0) }
+    val tracker = remember { InwardWaveTracker() }
+    val wavePath = remember { Path() }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
+            .padding(vertical = 6.dp)
             .animateItem(
                 fadeInSpec = YoinMotion.defaultEffectsSpec(),
                 placementSpec = YoinMotion.defaultSpatialSpec(),
                 fadeOutSpec = YoinMotion.fastEffectsSpec(),
-            ),
+            )
+            .seamText()
+            .drawWithCache {
+                val w = size.width
+                val cx = w * 0.5f
+                val halfLabel = centerWidthPx * 0.5f
+                val innerClear = halfLabel + LastSeenWaveClearGap.toPx()
+                val outerFade = LastSeenWaveOuterFade.toPx()
+                val availWing = cx - innerClear - outerFade
+                val fadeSpan = minOf(LastSeenWaveFadeSpan.toPx(), (availWing * 0.75f).coerceAtLeast(0f))
+                val wavelengthPx = LastSeenWaveLength.toPx()
+                val ampRestPx = LastSeenWaveAmplitudeRest.toPx()
+                val ampStretchPx = LastSeenWaveAmplitudeStretch.toPx()
+                val phaseTravelPx = LastSeenWavePhaseTravel.toPx()
+                val stepPx = LastSeenWaveStep.toPx().coerceAtLeast(1f)
+                val stroke = Stroke(
+                    width = LastSeenWaveStroke.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                // Interpolate against primary.copy(alpha = 0f) rather than Color.Transparent
+                // so non-premultiplied gradient stops never darken through black on light mode.
+                val clearInk = primary.copy(alpha = 0f)
+                val brush = if (w > 0f && halfLabel > 0f && availWing > 4.dp.toPx()) {
+                    val s1 = (outerFade / w).coerceIn(0.001f, 0.46f)
+                    val s2 = ((cx - innerClear - fadeSpan) / w).coerceIn(s1 + 0.001f, 0.48f)
+                    val s3 = ((cx - innerClear) / w).coerceIn(s2 + 0.001f, 0.495f)
+                    val s4 = ((cx + innerClear) / w).coerceIn(0.505f, 0.99f)
+                    val s5 = ((cx + innerClear + fadeSpan) / w).coerceIn(s4 + 0.001f, 0.995f)
+                    val s6 = ((w - outerFade) / w).coerceIn(s5 + 0.001f, 0.999f)
+                    Brush.horizontalGradient(
+                        0f to clearInk,
+                        s1 to primary,
+                        s2 to primary,
+                        s3 to clearInk,
+                        s4 to clearInk,
+                        s5 to primary,
+                        s6 to primary,
+                        1f to clearInk,
+                        startX = 0f,
+                        endX = w,
+                    )
+                } else {
+                    null
+                }
+
+                onDrawBehind {
+                    val activeBrush = brush ?: return@onDrawBehind
+                    val scrollCycles = tracker.advance(seamFlow.travelPx - seamFlow.lagPx, phaseTravelPx)
+                    val phaseRad = ((scrollCycles + refreshCycles) % 1f) * LastSeenWaveTau
+                    val stretch = maxOf(seamFlow.stretch, refreshBoost).coerceIn(0f, 1f)
+                    val amplitude = ampRestPx + (ampStretchPx - ampRestPx) * stretch
+                    val cy = size.height * 0.5f
+
+                    wavePath.rewind()
+
+                    val leftEnd = cx - innerClear
+                    if (leftEnd > 1f) {
+                        var x = 0f
+                        var first = true
+                        while (true) {
+                            val clampedX = minOf(x, leftEnd)
+                            val env = inwardWaveEnvelope(clampedX, w, cx, innerClear, fadeSpan, outerFade)
+                            val y = cy + amplitude * env * sin(((cx - clampedX) / wavelengthPx) * LastSeenWaveTau + phaseRad)
+                            if (first) {
+                                wavePath.moveTo(clampedX, y)
+                                first = false
+                            } else {
+                                wavePath.lineTo(clampedX, y)
+                            }
+                            if (clampedX >= leftEnd) break
+                            x += stepPx
+                        }
+                    }
+
+                    val rightStart = cx + innerClear
+                    if (w - rightStart > 1f) {
+                        var x = rightStart
+                        var first = true
+                        while (true) {
+                            val clampedX = minOf(x, w)
+                            val env = inwardWaveEnvelope(clampedX, w, cx, innerClear, fadeSpan, outerFade)
+                            val y = cy + amplitude * env * sin(((clampedX - cx) / wavelengthPx) * LastSeenWaveTau + phaseRad)
+                            if (first) {
+                                wavePath.moveTo(clampedX, y)
+                                first = false
+                            } else {
+                                wavePath.lineTo(clampedX, y)
+                            }
+                            if (clampedX >= w) break
+                            x += stepPx
+                        }
+                    }
+
+                    val waveAlpha = (LastSeenWavePeakAlpha + refreshBoost * 0.2f).coerceIn(0f, 1f)
+                    drawPath(wavePath, activeBrush, alpha = waveAlpha, style = stroke)
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            onClick = onClick,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        val enterIcon = YoinMotion.defaultEffectsSpec<Float>()
+        val popIcon = YoinMotion.fastSpatialSpec<Float>()
+        val exitIcon = YoinMotion.fastEffectsSpec<Float>()
+        Row(
+            modifier = Modifier
+                .onSizeChanged { centerWidthPx = it.width }
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
+                .heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(pressCorner))
+                .clickable(
+                    interactionSource = interaction,
+                    indication = ripple(color = primary),
+                    role = Role.Button,
+                    onClickLabel = "刷新推荐",
+                    onClick = onClick,
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    YoinSymbols.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    "上次看到这里，点击刷新",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Box(Modifier.size(iconSize), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = refreshing,
+                    transitionSpec = { (fadeIn(enterIcon) + scaleIn(popIcon, initialScale = 0.4f)) togetherWith fadeOut(exitIcon) },
+                    label = "lastSeenIcon",
+                ) { loading ->
+                    if (loading) {
+                        LoadingIndicator(modifier = Modifier.size(iconSize), color = primary)
+                    } else {
+                        Icon(
+                            YoinSymbols.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(iconSize),
+                            tint = primary,
+                        )
+                    }
+                }
             }
+            Text(
+                "上次看到这里",
+                style = labelStyle,
+                color = textColor,
+                maxLines = 1,
+            )
         }
     }
 }
