@@ -194,4 +194,52 @@ class FeedPagerPrependTest {
         val rampMid = inwardWaveEnvelope(120f, w, cx, innerClear, fadeSpan, outerFade)
         assertTrue(rampMid in 0.49f..0.51f)
     }
+
+    @Test
+    fun mergePrependedAlignsFreshCountToColumnMultipleWhenAboveOneRow() {
+        val freshFive = listOf("n1", "n2", "n3", "n4", "n5")
+        val existing = listOf("o1", "o2")
+
+        val alignedTwo = mergePrepended(freshFive, existing, key = { it }, maxItems = 200, alignMultipleOf = 2)
+        assertEquals(listOf("n1", "n2", "n3", "n4", "o1", "o2"), alignedTwo.items)
+        assertEquals("o1", alignedTwo.anchorKey)
+        assertEquals(4, alignedTwo.prependedCount)
+
+        val alignedFour = mergePrepended(freshFive, existing, key = { it }, maxItems = 200, alignMultipleOf = 4)
+        assertEquals(listOf("n1", "n2", "n3", "n4", "o1", "o2"), alignedFour.items)
+        assertEquals("o1", alignedFour.anchorKey)
+        assertEquals(4, alignedFour.prependedCount)
+
+        // When fresh count is <= alignMultipleOf (e.g. 1 item), keep it without dropping.
+        val singleItem = mergePrepended(listOf("n1"), existing, key = { it }, maxItems = 200, alignMultipleOf = 2)
+        assertEquals(listOf("n1", "o1", "o2"), singleItem.items)
+        assertEquals("o1", singleItem.anchorKey)
+        assertEquals(1, singleItem.prependedCount)
+    }
+
+    @Test
+    fun arrangeSliceByRowHeightPairsMatchingHeightsAndPinsFullTallRowAboveWave() {
+        // 3 short + 5 tall items in a 2-column grid -> 8 items total:
+        // upperTall: [t1, t2] (indices 0..1)
+        // mixedFull: [t5, s3] (indices 2..3)
+        // upperShort (compact): [s1, s2] (indices 4..5)
+        // bottomRow (pinned right above wave): [t3, t4] (indices 6..7)
+        val input = listOf("s1", "t1", "t2", "s2", "t3", "s3", "t4", "t5")
+        val isTall: (String) -> Boolean = { it.startsWith("t") }
+        val result = arrangeSliceByRowHeight(input, columns = 2, isTall = isTall)
+
+        assertEquals(input.sorted(), result.items.sorted())
+        assertEquals(listOf("t1", "t2", "t5", "s3", "s1", "s2", "t3", "t4"), result.items)
+        assertEquals(setOf(4, 5), result.compactIndices)
+        assertTrue(isTall(result.items[6]) && isTall(result.items[7]))
+    }
+
+    @Test
+    fun arrangeSliceByRowHeightAllShortMakesAllRowsCompactIncludingBottom() {
+        val input = listOf("s1", "s2", "s3", "s4")
+        val result = arrangeSliceByRowHeight(input, columns = 2, isTall = { false })
+
+        assertEquals(listOf("s1", "s2", "s3", "s4"), result.items)
+        assertEquals(setOf(0, 1, 2, 3), result.compactIndices)
+    }
 }

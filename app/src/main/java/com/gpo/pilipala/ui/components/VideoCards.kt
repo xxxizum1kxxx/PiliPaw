@@ -128,6 +128,7 @@ internal fun VideoItem.route(): Route =target ?: Route.Video(bvid = bvid, aid = 
 fun VideoCardV(
     item: VideoItem,
     modifier: Modifier = Modifier,
+    reserveTwoLines: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
@@ -145,25 +146,98 @@ fun VideoCardV(
             CoverStats(item, Modifier.align(Alignment.BottomCenter))
             CoverMarks(item, Modifier.align(Alignment.TopEnd).padding(6.dp))
         }
-        ReservedTitleColumn(Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 10.dp).seamText()) { reserve ->
-            Text(
-                item.title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 2,
-                minLines = if (reserve) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            val second = item.reason.ifEmpty { item.ownerName }
-            if (second.isNotEmpty()) {
-                Text(
-                    second,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (item.reason.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        val titleBlockMod = Modifier.padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 10.dp).seamText()
+        if (!reserveTwoLines) {
+            Column(titleBlockMod) {
+                VideoCardVTextContent(
+                    item = item,
+                    reserve = false,
+                    singleLineTitle = false,
+                    onTitleLines = {},
                 )
             }
+        } else {
+            var singleLineTitle by remember(item.title) { mutableStateOf(false) }
+            ReservedTitleColumn(titleBlockMod) { reserve ->
+                VideoCardVTextContent(
+                    item = item,
+                    reserve = reserve,
+                    singleLineTitle = singleLineTitle,
+                    onTitleLines = { lines -> singleLineTitle = lines <= 1 },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoCardVTextContent(
+    item: VideoItem,
+    reserve: Boolean,
+    singleLineTitle: Boolean,
+    onTitleLines: (Int) -> Unit,
+) {
+    if (reserve) {
+        Text(
+            item.title,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 2,
+            minLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        val second = item.reason.ifEmpty { item.ownerName }
+        if (second.isNotEmpty()) {
+            Text(
+                second,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (item.reason.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        return
+    }
+    val hasDualMeta = singleLineTitle && item.reason.isNotEmpty() && item.ownerName.isNotEmpty()
+    val cushion = singleLineTitle && !hasDualMeta
+    if (cushion) {
+        Spacer(Modifier.height(2.dp))
+    }
+    Text(
+        item.title,
+        style = MaterialTheme.typography.titleSmall,
+        maxLines = 2,
+        minLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        onTextLayout = { onTitleLines(it.lineCount) },
+    )
+    Spacer(Modifier.height(if (cushion) 9.dp else 4.dp))
+    if (hasDualMeta) {
+        Text(
+            item.ownerName,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            item.reason,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    } else {
+        val second = item.reason.ifEmpty { item.ownerName }
+        if (second.isNotEmpty()) {
+            Text(
+                second,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (item.reason.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

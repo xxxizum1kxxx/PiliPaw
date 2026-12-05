@@ -16,11 +16,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -63,9 +65,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gpo.pilipala.core.util.Fmt
@@ -123,42 +128,91 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
     val headerSpring = YoinMotion.defaultSpatialSpec<Float>()
     var menu by remember { mutableStateOf<VideoItem?>(null) }
     val single = homeSingleColumn()
+    val columns = homeVideoColumns()
+    val hSpacing = if (single) 16.dp else 12.dp
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 64)
+    val titleStyle = MaterialTheme.typography.titleSmall
     val key: (VideoItem) -> Any = { it.feedKey() }
-    PreviewHost(single, state, vm.feed.items, key) { previewModifier ->
-        PagedGrid(
-            pager = vm.feed,
-            state = state,
-            columns = homeVideoColumns(),
-            key = key,
-            modifier = previewModifier,
-            horizontalSpacing = if (single) 16.dp else 12.dp,
-            onRefresh = { vm.refreshUser() },
-            reselect = reselect,
-            headerBehavior = headerBehavior,
-            anchorKey = vm.feed.lastSeenAnchorKey,
-            anchorBanner = { seamFlow ->
-                LastSeenBanner(seamFlow = seamFlow, refreshing = vm.feed.refreshing) {
-                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    scope.launch {
-                        launch {
-                            animate(
-                                headerBehavior.state.heightOffset,
-                                0f,
-                                animationSpec = headerSpring,
-                            ) { v, _ -> headerBehavior.state.heightOffset = v }
-                        }
-                        if (state.firstVisibleItemIndex > 12) state.scrollToItem(12)
-                        state.animateScrollToItem(0)
-                    }
-                    vm.refreshUser()
-                }
-            },
-        ) { _, item ->
-            val onLong = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                menu = item
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val cardTextWidthPx = with(density) {
+            val gridWidth = maxWidth - PageMargin * 2 - hSpacing * (columns - 1)
+            ((gridWidth / columns) - 8.dp).roundToPx().coerceAtLeast(0)
+        }
+        val arranged = remember(vm.feed.items, vm.feed.lastSeenAnchorKey, columns, single, cardTextWidthPx, titleStyle) {
+            val raw = vm.feed.items
+            val ak = vm.feed.lastSeenAnchorKey
+            val split = if (!single && columns > 1 && cardTextWidthPx > 0 && ak != null) {
+                raw.indexOfFirst { key(it) == ak }
+            } else {
+                -1
             }
-            if (single) VideoCardL(item, feedItemMotion(), onLongClick = onLong) else VideoCardV(item, feedItemMotion(), onLongClick = onLong)
+            if (split > 0) {
+                val freshArranged = arrangeSliceByRowHeight(raw.subList(0, split), columns) { item ->
+                    (item.reason.isNotEmpty() && item.ownerName.isNotEmpty()) ||
+                        measurer.measure(
+                            item.title,
+                            titleStyle,
+                            overflow = TextOverflow.Ellipsis,
+                            maxLines = 2,
+                            constraints = Constraints(maxWidth = cardTextWidthPx),
+                        ).lineCount >= 2
+                }
+                ArrangedSlice(freshArranged.items + raw.subList(split, raw.size), freshArranged.compactIndices)
+            } else {
+                ArrangedSlice(raw, emptySet())
+            }
+        }
+        PreviewHost(single, state, arranged.items, key) { previewModifier ->
+            PagedGrid(
+                pager = vm.feed,
+                state = state,
+                columns = columns,
+                key = key,
+                modifier = previewModifier,
+                horizontalSpacing = hSpacing,
+                onRefresh = { vm.refreshUser(columns) },
+                reselect = reselect,
+                headerBehavior = headerBehavior,
+                anchorKey = vm.feed.lastSeenAnchorKey,
+                displayItems = arranged.items,
+                anchorBanner = { seamFlow ->
+                    LastSeenBanner(
+                        seamFlow = seamFlow,
+                        refreshing = vm.feed.refreshing,
+                        singleColumn = single,
+                    ) {
+                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        scope.launch {
+                            launch {
+                                animate(
+                                    headerBehavior.state.heightOffset,
+                                    0f,
+                                    animationSpec = headerSpring,
+                                ) { v, _ -> headerBehavior.state.heightOffset = v }
+                            }
+                            if (state.firstVisibleItemIndex > 12) state.scrollToItem(12)
+                            state.animateScrollToItem(0)
+                        }
+                        vm.refreshUser(columns)
+                    }
+                },
+            ) { index, item ->
+                val onLong = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menu = item
+                }
+                if (single) {
+                    VideoCardL(item, feedItemMotion(), onLongClick = onLong)
+                } else {
+                    VideoCardV(
+                        item = item,
+                        modifier = feedItemMotion(),
+                        reserveTwoLines = index !in arranged.compactIndices,
+                        onLongClick = onLong,
+                    )
+                }
+            }
         }
     }
     menu?.let { item ->
@@ -173,6 +227,92 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
             }.orEmpty(),
         )
     }
+}
+
+internal data class ArrangedSlice<T>(
+    val items: List<T>,
+    val compactIndices: Set<Int>,
+)
+
+/**
+ * Reorders a prepended fresh recommendation slice into height-matched rows (full tall rows
+ * and full compact 1-line rows) so neighbouring cards align cleanly and the row sitting right
+ * above [LastSeenBanner] is always a matched full row. Any single leftover mixed row goes in
+ * the middle of the slice where the next row's 16:10 covers absorb the height step.
+ */
+internal fun <T> arrangeSliceByRowHeight(
+    slice: List<T>,
+    columns: Int,
+    isTall: (T) -> Boolean,
+): ArrangedSlice<T> {
+    if (columns <= 1 || slice.size < columns) return ArrangedSlice(slice, emptySet())
+    val tall = mutableListOf<T>()
+    val short = mutableListOf<T>()
+    for (item in slice) {
+        if (isTall(item)) tall.add(item) else short.add(item)
+    }
+    val tallRowCount = tall.size / columns
+    val tallFullRows = (0 until tallRowCount).map { r -> tall.subList(r * columns, (r + 1) * columns) }
+    val tallRem = tall.subList(tallRowCount * columns, tall.size)
+
+    val shortRowCount = short.size / columns
+    val shortFullRows = (0 until shortRowCount).map { r -> short.subList(r * columns, (r + 1) * columns) }
+    val shortRem = short.subList(shortRowCount * columns, short.size)
+
+    val mixedPool = tallRem + shortRem
+    val mixedRowCount = mixedPool.size / columns
+    val mixedFullRows = (0 until mixedRowCount).map { r -> mixedPool.subList(r * columns, (r + 1) * columns) }
+    val trailingPartial = mixedPool.subList(mixedRowCount * columns, mixedPool.size)
+
+    val bottomRow: List<T>?
+    val bottomIsCompact: Boolean
+    val upperTall: List<List<T>>
+    val upperShort: List<List<T>>
+    when {
+        tallFullRows.isNotEmpty() -> {
+            bottomRow = tallFullRows.last()
+            bottomIsCompact = false
+            upperTall = tallFullRows.dropLast(1)
+            upperShort = shortFullRows
+        }
+        shortFullRows.isNotEmpty() -> {
+            bottomRow = shortFullRows.last()
+            bottomIsCompact = true
+            upperTall = emptyList()
+            upperShort = shortFullRows.dropLast(1)
+        }
+        else -> {
+            bottomRow = null
+            bottomIsCompact = false
+            upperTall = emptyList()
+            upperShort = emptyList()
+        }
+    }
+
+    val out = ArrayList<T>(slice.size)
+    val compactIndices = HashSet<Int>()
+    for (row in upperTall) out.addAll(row)
+    for (row in mixedFullRows) out.addAll(row)
+    for (row in upperShort) {
+        val start = out.size
+        out.addAll(row)
+        for (i in start until out.size) compactIndices.add(i)
+    }
+    if (bottomRow != null) {
+        val start = out.size
+        out.addAll(bottomRow)
+        if (bottomIsCompact) {
+            for (i in start until out.size) compactIndices.add(i)
+        }
+    }
+    if (trailingPartial.isNotEmpty()) {
+        val start = out.size
+        out.addAll(trailingPartial)
+        if (trailingPartial.none(isTall)) {
+            for (i in start until out.size) compactIndices.add(i)
+        }
+    }
+    return ArrangedSlice(out, compactIndices)
 }
 
 private val LastSeenWaveLength = 24.dp
@@ -249,6 +389,7 @@ internal fun inwardWaveEnvelope(
 private fun LazyGridItemScope.LastSeenBanner(
     seamFlow: SeamFlow,
     refreshing: Boolean,
+    singleColumn: Boolean,
     onClick: () -> Unit,
 ) {
     val primary = MaterialTheme.colorScheme.primary
@@ -296,7 +437,7 @@ private fun LazyGridItemScope.LastSeenBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(top = 0.dp, bottom = if (singleColumn) 16.dp else 10.dp)
             .animateItem(
                 fadeInSpec = YoinMotion.defaultEffectsSpec(),
                 placementSpec = YoinMotion.defaultSpatialSpec(),

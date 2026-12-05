@@ -80,16 +80,22 @@ internal fun <T> mergePrepended(
     existing: List<T>,
     key: (T) -> Any,
     maxItems: Int = 200,
+    alignMultipleOf: Int = 1,
 ): PrependedMerge<T> {
     val freshDistinct = fresh.distinctBy(key)
     if (freshDistinct.isEmpty()) {
         return PrependedMerge(existing, anchorKey = null, prependedCount = 0)
     }
-    val freshKeys = freshDistinct.mapTo(HashSet(freshDistinct.size)) { key(it) }
+    val alignedFresh = if (alignMultipleOf > 1 && freshDistinct.size > alignMultipleOf) {
+        freshDistinct.take(freshDistinct.size - (freshDistinct.size % alignMultipleOf))
+    } else {
+        freshDistinct
+    }
+    val freshKeys = alignedFresh.mapTo(HashSet(alignedFresh.size)) { key(it) }
     val keptExisting = existing.filter { key(it) !in freshKeys }
-    val merged = (freshDistinct + keptExisting).take(maxItems.coerceAtLeast(1))
-    val anchor = merged.getOrNull(freshDistinct.size)?.let(key)
-    return PrependedMerge(merged, anchorKey = anchor, prependedCount = freshDistinct.size)
+    val merged = (alignedFresh + keptExisting).take(maxItems.coerceAtLeast(1))
+    val anchor = merged.getOrNull(alignedFresh.size)?.let(key)
+    return PrependedMerge(merged, anchorKey = anchor, prependedCount = alignedFresh.size)
 }
 
 /**
@@ -174,6 +180,7 @@ internal class FeedPager<T>(
     fun refresh(
         prepend: Boolean = false,
         maxItems: Int = 200,
+        alignMultipleOf: Int = 1,
         onRetainedKeys: ((Set<Any>) -> Unit)? = null,
     ) {
         job?.cancel()
@@ -185,7 +192,7 @@ internal class FeedPager<T>(
             try {
                 if (prependBlock != null) {
                     val page = withContext(Dispatchers.Default) { prependBlock() }
-                    val merged = mergePrepended(page.items, items, key, maxItems)
+                    val merged = mergePrepended(page.items, items, key, maxItems, alignMultipleOf = alignMultipleOf)
                     if (merged.prependedCount > 0) {
                         items = merged.items
                         lastSeenAnchorKey = merged.anchorKey
@@ -305,6 +312,7 @@ internal fun <T> PagedGrid(
     headerBehavior: TopAppBarScrollBehavior? = null,
     anchorKey: Any? = null,
     anchorBanner: (@Composable LazyGridItemScope.(SeamFlow) -> Unit)? = null,
+    displayItems: List<T> = pager.items,
     header: (LazyGridScope.() -> Unit)? = null,
     itemContent: @Composable LazyGridItemScope.(index: Int, item: T) -> Unit,
 ) {
@@ -349,29 +357,29 @@ internal fun <T> PagedGrid(
                         verticalArrangement = Arrangement.spacedBy(verticalSpacing),
                     ) {
                         header?.invoke(this)
-                        if (pager.items.isEmpty()) {
+                        if (displayItems.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "empty", contentType = "empty") {
                                 Box(Modifier.fillMaxWidth().height(360.dp)) { EmptyState(emptyLabel) }
                             }
                         } else {
                             val banner = anchorBanner
                             val split = if (anchorKey != null && banner != null) {
-                                pager.items.indexOfFirst { key(it) == anchorKey }
+                                displayItems.indexOfFirst { key(it) == anchorKey }
                             } else {
                                 -1
                             }
                             if (split > 0 && banner != null) {
-                                itemsIndexed(pager.items.subList(0, split), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
+                                itemsIndexed(displayItems.subList(0, split), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
                                     itemContent(i, it)
                                 }
                                 item(span = { GridItemSpan(maxLineSpan) }, key = "last_seen_banner", contentType = "banner") {
                                     banner(seamFlow)
                                 }
-                                itemsIndexed(pager.items.subList(split, pager.items.size), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
+                                itemsIndexed(displayItems.subList(split, displayItems.size), key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
                                     itemContent(split + i, it)
                                 }
                             } else {
-                                itemsIndexed(pager.items, key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
+                                itemsIndexed(displayItems, key = { _, it -> key(it) }, contentType = { _, _ -> "item" }) { i, it ->
                                     itemContent(i, it)
                                 }
                             }

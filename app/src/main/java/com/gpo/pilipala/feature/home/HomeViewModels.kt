@@ -83,10 +83,11 @@ internal class RcmdViewModel : ViewModel() {
         }
     }
 
-    fun refreshUser() {
+    fun refreshUser(columns: Int = 1) {
         feed.refresh(
             prepend = RcmdKeepOnRefresh.value,
             maxItems = RcmdMaxRetained,
+            alignMultipleOf = columns,
             onRetainedKeys = { kept -> appRefs.keys.retainAll(kept) },
         )
     }
