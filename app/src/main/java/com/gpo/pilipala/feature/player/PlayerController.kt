@@ -530,6 +530,10 @@ internal class PiliPlayerController(
         updateNeighbours()
         info = null
         positionMs = keepPosition.coerceAtLeast(0L)
+        if (keepPosition < 0) {
+            durationMs = 0L
+            mirror?.durationMs = 0L
+        }
         bufferedMs = 0L
         firstFrameRendered = false
         ended = false

@@ -114,20 +114,27 @@ private class BiliListenSource(
     override var lines: List<SubtitleLine> by mutableStateOf(emptyList())
     var index by mutableIntStateOf(0)
 
-    override val title: String get() = vm.detail?.title ?: ctrl.target?.title.orEmpty()
+    private val currentDetail: VideoDetail?
+        get() = vm.detail?.takeIf { d ->
+            val tb = ctrl.target?.bvid.orEmpty()
+            if (tb.isNotEmpty()) d.bvid == tb else d.bvid == vm.bvid
+        }
+
+    override val title: String get() = currentDetail?.title ?: ctrl.target?.title.orEmpty()
     override val subtitle: String
         get() {
-            val d = vm.detail
-            val part = d?.pages?.takeIf { it.size > 1 }?.firstOrNull { it.cid == vm.cid }?.part
+            val d = currentDetail
+            val activeCid = cid.takeIf { it > 0 } ?: vm.cid
+            val part = d?.pages?.takeIf { it.size > 1 }?.firstOrNull { it.cid == activeCid }?.part
             return listOfNotNull(d?.ownerName?.takeIf { it.isNotEmpty() }, part).joinToString("  ")
         }
-    override val cover: String get() = vm.detail?.pic ?: vm.cover
+    override val cover: String get() = currentDetail?.pic ?: ctrl.target?.cover?.takeIf { it.isNotEmpty() } ?: vm.cover
     override val header: String get() = if (queue != null) "${queue.title}  ${index + 1} / ${queue.size}" else "仅听声音"
     override val playback: ListenPlayback = BiliListenPlayback(ctrl)
     override val hasQueue: Boolean get() = queue != null
     override val position: Int get() = if (queue != null) index else -1
-    override val commentsLabel: String get() = vm.detail?.reply?.takeIf { it > 0 }?.let { "评论 ${Fmt.count(it)}" } ?: "评论"
-    override val hasComments: Boolean get() = (vm.detail?.aid ?: 0L) > 0
+    override val commentsLabel: String get() = currentDetail?.reply?.takeIf { it > 0 }?.let { "评论 ${Fmt.count(it)}" } ?: "评论"
+    override val hasComments: Boolean get() = (currentDetail?.aid ?: 0L) > 0
 
     private val cid: Long get() = ctrl.target?.cid ?: 0L
     override val lyricsQuery: String get() = lyricQueryFrom(title)
@@ -165,13 +172,13 @@ private class BiliListenSource(
 
     @Composable
     override fun CommentsSheet(onDismiss: () -> Unit) {
-        val aid = vm.detail?.aid?.takeIf { it > 0 } ?: return
+        val aid = currentDetail?.aid?.takeIf { it > 0 } ?: return
         BiliCommentsSheet(aid, onSeek = { ctrl.seekTo(it * 1000) }, onDismiss = onDismiss)
     }
 
     @Composable
     override fun CommentsPane(modifier: Modifier) {
-        val aid = vm.detail?.aid?.takeIf { it > 0 } ?: return
+        val aid = currentDetail?.aid?.takeIf { it > 0 } ?: return
         ReplyList(oid = aid, type = 1, modifier = modifier, onTimestampClick = { ctrl.seekTo(it * 1000) }, threadsInPlace = true)
     }
 }

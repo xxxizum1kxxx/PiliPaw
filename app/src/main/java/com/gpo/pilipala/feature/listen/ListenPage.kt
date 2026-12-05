@@ -82,6 +82,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
@@ -90,6 +91,10 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -109,6 +114,7 @@ import com.gpo.pilipala.feature.player.SubtitleLine
 import com.gpo.pilipala.feature.player.bleed
 import com.gpo.pilipala.feature.player.lyrics.LyricCandidate
 import com.gpo.pilipala.feature.player.lyrics.LyricsSearch
+import com.gpo.pilipala.feature.player.lyrics.rankLyricCandidates
 import com.gpo.pilipala.feature.player.lyricsBackdrop
 import com.gpo.pilipala.feature.player.sheets.rememberAnimationsRemoved
 import com.gpo.pilipala.feature.player.sideFade
@@ -126,6 +132,7 @@ import com.gpo.yoin.symbols.YoinSymbols
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -950,17 +957,31 @@ private fun WideListen(
 private fun LyricsSearchSheet(source: ListenSource, durationMs: Long, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val toast = rememberToast()
+    val haptics = LocalHapticFeedback.current
     var query by rememberSaveable { mutableStateOf(source.lyricsQuery) }
-    var results by remember { mutableStateOf<List<LyricCandidate>?>(null) }
+    var batches by remember { mutableStateOf<List<List<LyricCandidate>>?>(null) }
     var searching by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
     var fetching by remember { mutableStateOf<LyricCandidate?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+    val shown = remember(batches, durationMs) { batches?.let { rankLyricCandidates(it, durationMs) } }
     val run: () -> Unit = {
-        searching = true
-        scope.launch {
-            // Songs as long as this video (within 3s) are most likely the one playing: first.
-            results = runCatching { LyricsSearch.search(query) }.getOrDefault(emptyList())
-                .sortedBy { c -> if (durationMs > 0 && c.durationMs > 0 && abs(c.durationMs - durationMs) <= 3_000) 0 else 1 }
+        searchJob?.cancel()
+        val q = query.trim()
+        if (q.isEmpty()) {
+            batches = emptyList()
             searching = false
+        } else {
+            searching = true
+            batches = null
+            searchJob = scope.launch {
+                LyricsSearch.searchFlow(q).collect { batch ->
+                    if (batch.batches.isNotEmpty() || batch.done) {
+                        batches = batch.batches
+                    }
+                    if (batch.done) searching = false
+                }
+            }
         }
     }
     LaunchedEffect(Unit) { if (query.isNotBlank()) run() }
@@ -970,7 +991,17 @@ private fun LyricsSearchSheet(source: ListenSource, durationMs: Long, onDismiss:
     val close: () -> Unit = { scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() } }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, contentWindowInsets = SheetInsets, properties = rememberSheetProperties()) {
         Column(Modifier.padding(horizontal = 20.dp)) {
-            Text("搜索歌词", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("搜索歌词", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(10.dp))
+                AnimatedVisibility(
+                    visible = searching && !shown.isNullOrEmpty(),
+                    enter = fadeIn(YoinMotion.defaultEffectsSpec()),
+                    exit = fadeOut(YoinMotion.fastEffectsSpec()),
+                ) {
+                    LoadingIndicator(Modifier.size(20.dp))
+                }
+            }
             Spacer(Modifier.height(12.dp))
             TextField(
                 value = query,
@@ -978,6 +1009,35 @@ private fun LyricsSearchSheet(source: ListenSource, durationMs: Long, onDismiss:
                 singleLine = true,
                 placeholder = { Text("歌名 歌手") },
                 leadingIcon = { Icon(YoinSymbols.Search, null) },
+                trailingIcon = if (source.hasPickedLyrics || clearing) {
+                    {
+                        FilledTonalIconButton(
+                            onClick = {
+                                if (clearing) return@FilledTonalIconButton
+                                clearing = true
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                scope.launch {
+                                    source.clearLyrics()
+                                    toast("已换回视频字幕")
+                                    close()
+                                }
+                            },
+                            shapes = IconButtonDefaults.shapes(),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .size(36.dp)
+                                .semantics { contentDescription = "换回视频字幕" },
+                        ) {
+                            Text(
+                                "CC",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.clearAndSetSemantics {},
+                            )
+                        }
+                    }
+                } else null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { run() }),
                 shape = RoundedCornerShape(28.dp),
@@ -987,32 +1047,28 @@ private fun LyricsSearchSheet(source: ListenSource, durationMs: Long, onDismiss:
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (source.hasPickedLyrics) {
-                TextButton(onClick = {
-                    scope.launch {
-                        source.clearLyrics()
-                        toast("已换回视频字幕")
-                        close()
-                    }
-                }) { Text("换回视频自己的字幕") }
-            }
         }
         Spacer(Modifier.height(8.dp))
         Box(Modifier.fillMaxWidth().heightIn(min = 160.dp, max = maxHeight + navBottom)) {
-            val list = results
+            val list = shown
             when {
-                searching -> LoadingIndicator(Modifier.align(Alignment.Center))
-                list != null && list.isEmpty() -> Text(
+                searching && list == null -> LoadingIndicator(Modifier.align(Alignment.Center))
+                !searching && list != null && list.isEmpty() -> Text(
                     "没有找到，换个关键词试试",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.Center),
                 )
-                list != null -> LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp + navBottom)) {
+                !list.isNullOrEmpty() -> LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 24.dp + navBottom)) {
                     itemsIndexed(list, key = { _, c -> "${c.source}_${c.id}" }) { _, c ->
                         Row(
                             Modifier
+                                .animateItem(
+                                    fadeInSpec = YoinMotion.defaultEffectsSpec(),
+                                    placementSpec = YoinMotion.defaultSpatialSpec(),
+                                    fadeOutSpec = YoinMotion.fastEffectsSpec(),
+                                )
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
                                 .clickable(enabled = fetching == null) {

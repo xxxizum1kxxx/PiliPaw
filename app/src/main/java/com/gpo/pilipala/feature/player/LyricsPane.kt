@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.WindowInsets
@@ -74,6 +75,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.gpo.pilipala.feature.listen.rememberListenPosition
 import com.gpo.pilipala.feature.player.sheets.rememberAnimationsRemoved
 import com.gpo.pilipala.ui.components.NetImage
 import com.gpo.pilipala.ui.theme.GoogleSansFlexRounded
@@ -148,37 +150,42 @@ private fun LyricsContent(ctrl: PiliPlayerController, cover: String, frameW: Dp,
         label = "lyricsState",
         modifier = Modifier.fillMaxSize(),
     ) { s ->
-        when {
-            s == LyricsState.Lines && wide -> Row(
-                Modifier.fillMaxSize().padding(horizontal = 32.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.weight(0.42f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                    NetImage(
-                        url = cover,
-                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                        thumbWidth = 480.dp,
+        if (s == LyricsState.Lines) {
+            val live = rememberListenPosition(remember(ctrl) { BiliListenPlayback(ctrl) })
+            if (wide) {
+                Row(
+                    Modifier.fillMaxSize().padding(horizontal = 32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(0.42f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        NetImage(
+                            url = cover,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                            thumbWidth = 480.dp,
+                        )
+                    }
+                    Spacer(Modifier.width(24.dp))
+                    LyricsList(
+                        lines = lines,
+                        positionMs = { live.value },
+                        onSeek = { ctrl.seekTo(it) },
+                        frameHeight = frameH,
+                        horizontalPadding = 0.dp,
+                        modifier = Modifier.weight(0.58f).fillMaxHeight(),
                     )
                 }
-                Spacer(Modifier.width(24.dp))
+            } else {
                 LyricsList(
                     lines = lines,
-                    positionMs = { ctrl.positionMs },
+                    positionMs = { live.value },
                     onSeek = { ctrl.seekTo(it) },
                     frameHeight = frameH,
-                    horizontalPadding = 0.dp,
-                    modifier = Modifier.weight(0.58f).fillMaxHeight(),
+                    horizontalPadding = if (frameW >= 600.dp) 40.dp else 24.dp,
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
-            s == LyricsState.Lines -> LyricsList(
-                lines = lines,
-                positionMs = { ctrl.positionMs },
-                onSeek = { ctrl.seekTo(it) },
-                frameHeight = frameH,
-                horizontalPadding = if (frameW >= 600.dp) 40.dp else 24.dp,
-                modifier = Modifier.fillMaxSize(),
-            )
-            else -> CoverWithLabel(
+        } else {
+            CoverWithLabel(
                 cover = cover,
                 label = if (s == LyricsState.Empty) emptyLabel else null,
                 frameWidth = frameW,
@@ -253,8 +260,10 @@ internal fun LyricsList(
     val current by remember(lines) { derivedStateOf { currentCueIndex(lines, latestPosition()) } }
 
     // A drag hands the list to the finger; it comes back 3s after the last one ends.
+    // Switching lyrics / tracks resets the hold immediately so the new axis seats at once.
     var held by remember { mutableStateOf(false) }
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, lines) {
+        held = false
         listState.interactionSource.interactions.collectLatest { i ->
             when (i) {
                 is DragInteraction.Start -> held = true
@@ -279,9 +288,7 @@ internal fun LyricsList(
                 val row = info.visibleItemsInfo.firstOrNull { it.index == target }
                 if (!seated || still || !first || row == null) {
                     // First seat, no animations, a resize, or a cue far off screen: land at once.
-                    listState.scrollToItem(target, info.seatOffset(target, seat))
-                    val again = listState.layoutInfo.seatOffset(target, seat)
-                    listState.scrollToItem(target, again)
+                    listState.seatNow(target, seat)
                     seated = true
                 } else {
                     // One frame first, so the row is laid out in its current-cue style.
@@ -292,7 +299,7 @@ internal fun LyricsList(
                         val delta = (r.offset - now.viewportStartOffset) - now.seatTop(r.size, seat)
                         if (delta != 0) listState.animateScrollBy(delta.toFloat(), glide)
                     } else {
-                        listState.scrollToItem(target, now.seatOffset(target, seat))
+                        listState.seatNow(target, seat)
                     }
                 }
                 first = false
@@ -402,6 +409,12 @@ private fun currentCueIndex(lines: List<SubtitleLine>, pos: Long): Int {
 
 /** Where a [rowPx]-tall row's top sits so its centre is [seat] of the way down the viewport. */
 private fun LazyListLayoutInfo.seatTop(rowPx: Int, seat: Float): Int = ((viewportSize.height - rowPx) * seat).toInt()
+
+/** Jumps to [target] and adjusts once more after layout measures the actual row height. */
+private suspend fun LazyListState.seatNow(target: Int, seat: Float) {
+    scrollToItem(target, layoutInfo.seatOffset(target, seat))
+    scrollToItem(target, layoutInfo.seatOffset(target, seat))
+}
 
 /** scrollToItem offset seating [target] in the middle (a row not laid out yet is sized like the rest). */
 private fun LazyListLayoutInfo.seatOffset(target: Int, seat: Float): Int {

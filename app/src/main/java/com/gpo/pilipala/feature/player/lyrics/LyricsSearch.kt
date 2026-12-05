@@ -3,10 +3,15 @@ package com.gpo.pilipala.feature.player.lyrics
 import android.util.Base64
 import com.gpo.pilipala.feature.player.SubtitleLine
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.Dispatchers
+import kotlin.math.abs
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -33,6 +38,12 @@ internal data class LyricCandidate(
 
 internal enum class LyricSource(val label: String) { NetEase("网易云"), QQ("QQ 音乐") }
 
+/** One emitted batch from [LyricsSearch.searchFlow]. */
+internal data class LyricsSearchBatch(
+    val batches: List<List<LyricCandidate>>,
+    val done: Boolean,
+)
+
 /**
  * Lyrics from 网易云 and QQ 音乐 for a video that has none of its own, the way Yoin finds
  * a song's (Yoin's NetEaseLyricsProvider / QQLyricsProvider, trimmed to a manual search:
@@ -41,9 +52,9 @@ internal enum class LyricSource(val label: String) { NetEase("网易云"), QQ("Q
  */
 internal object LyricsSearch {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
         .build()
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -52,20 +63,56 @@ internal object LyricsSearch {
     private const val QQGateway = "https://u.y.qq.com/cgi-bin/musicu.fcg"
     private const val QQReferer = "https://y.qq.com/"
 
+    private const val CacheLimit = 16
+    private val searchCache = object : LinkedHashMap<String, List<LyricCandidate>>(CacheLimit, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<LyricCandidate>>?): Boolean =
+            size > CacheLimit
+    }
+
+    private fun cachedSearch(q: String): List<LyricCandidate>? = synchronized(searchCache) { searchCache[q] }
+
+    private fun cacheSearch(q: String, items: List<LyricCandidate>) {
+        if (items.isEmpty()) return
+        synchronized(searchCache) { searchCache[q] = items }
+    }
+
+    /** Streams search batches as each source finishes, with an in-memory LRU cache. */
+    fun searchFlow(query: String): Flow<LyricsSearchBatch> = channelFlow {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            send(LyricsSearchBatch(emptyList(), done = true))
+            return@channelFlow
+        }
+        cachedSearch(q)?.let { cached ->
+            send(LyricsSearchBatch(listOf(cached), done = true))
+            return@channelFlow
+        }
+        val ch = Channel<List<LyricCandidate>>(2)
+        launch { ch.send(runCatching { netEaseSearch(q) }.getOrDefault(emptyList())) }
+        launch { ch.send(runCatching { qqSearch(q) }.getOrDefault(emptyList())) }
+
+        val first = ch.receive()
+        if (first.isNotEmpty()) {
+            send(LyricsSearchBatch(listOf(first), done = false))
+        }
+        val second = ch.receive()
+        val finalBatches = listOf(first, second).filter { it.isNotEmpty() }
+        if (finalBatches.isNotEmpty()) {
+            cacheSearch(q, interleaveCandidates(finalBatches))
+        }
+        send(LyricsSearchBatch(finalBatches, done = true))
+    }
+
     /** Both sites at once, interleaved (网易云 first), each in its own order. */
     suspend fun search(query: String): List<LyricCandidate> = coroutineScope {
         val q = query.trim()
         if (q.isEmpty()) return@coroutineScope emptyList()
+        cachedSearch(q)?.let { return@coroutineScope it }
         val ne = async { runCatching { netEaseSearch(q) }.getOrDefault(emptyList()) }
         val qq = async { runCatching { qqSearch(q) }.getOrDefault(emptyList()) }
-        val a = ne.await()
-        val b = qq.await()
-        buildList {
-            for (i in 0 until maxOf(a.size, b.size)) {
-                a.getOrNull(i)?.let(::add)
-                b.getOrNull(i)?.let(::add)
-            }
-        }
+        val merged = interleaveCandidates(listOf(ne.await(), qq.await()))
+        cacheSearch(q, merged)
+        merged
     }
 
     /** The picked song's timed lines; null when it has none (or no timing). */
@@ -104,8 +151,12 @@ internal object LyricsSearch {
         val url = "$NetEaseBase/lyric/new".toHttpUrl().newBuilder().addQueryParameter("id", id).build()
         val root = getJson(Request.Builder().url(url).get().build()) ?: return null
         val raw = root.obj("lrc")?.string("lyric")?.takeIf { it.isNotBlank() } ?: return null
-        return if (raw.trimStart().startsWith('{')) netEaseJsonToLrc(raw) else raw
+        return normalizeNetEaseLyric(raw)
     }
+
+    /** Converts NetEase per-word JSON lines to LRC even when preceded by LRC header tags. */
+    internal fun normalizeNetEaseLyric(raw: String): String? =
+        if (raw.lineSequence().any { it.trimStart().startsWith('{') }) netEaseJsonToLrc(raw) else raw
 
     /** 网易's per-word JSON lines (`{"t":12345,"c":[{"tx":"歌"},…]}`) → LRC. */
     private fun netEaseJsonToLrc(raw: String): String? {
@@ -226,7 +277,7 @@ internal object LyricsSearch {
 
 /** LRC → timed lines, and the reverse stamp. */
 internal object Lrc {
-    private val stampRe = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
+    private val stampRe = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d+))?]""")
 
     fun parse(text: String): List<SubtitleLine> {
         val timed = mutableListOf<Pair<Long, String>>()
@@ -277,4 +328,32 @@ internal fun lyricQueryFrom(title: String): String {
     // Left-overs like "付❀" (PV付き) and decoration: keep letters, digits, CJK and spaces.
     t = t.replace(Regex("(?<=\\s|^)付"), " ").replace(Regex("[^\\p{L}\\p{N}\\s'&.-]"), " ")
     return t.replace(Regex("""\s+"""), " ").trim(' ', '-', '_', '·')
+}
+
+private fun interleaveCandidates(batches: List<List<LyricCandidate>>): List<LyricCandidate> {
+    val nonEmpty = batches.filter { it.isNotEmpty() }
+    if (nonEmpty.isEmpty()) return emptyList()
+    val maxLen = nonEmpty.maxOf { it.size }
+    return buildList {
+        for (i in 0 until maxLen) {
+            for (batch in nonEmpty) {
+                batch.getOrNull(i)?.let(::add)
+            }
+        }
+    }
+}
+
+private fun LyricCandidate.matchesDuration(targetDurationMs: Long): Boolean =
+    targetDurationMs > 0 && durationMs > 0 && abs(durationMs - targetDurationMs) <= 3_000L
+
+/**
+ * Ranks streamed batches while keeping already-displayed Tier 0 duration matches pinned at the top:
+ * Tier 0 iterates batches in arrival order; Tier 1 interleaves remaining candidates across batches.
+ */
+internal fun rankLyricCandidates(batches: List<List<LyricCandidate>>, durationMs: Long): List<LyricCandidate> {
+    val nonEmpty = batches.filter { it.isNotEmpty() }
+    if (nonEmpty.isEmpty()) return emptyList()
+    val tier0 = nonEmpty.flatMap { batch -> batch.filter { it.matchesDuration(durationMs) } }
+    val tier1 = interleaveCandidates(nonEmpty.map { batch -> batch.filterNot { it.matchesDuration(durationMs) } })
+    return (tier0 + tier1).distinctBy { it.source to it.id }
 }
