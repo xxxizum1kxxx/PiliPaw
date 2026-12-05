@@ -308,9 +308,10 @@ private suspend fun List<VideoItem>.withMutualBadges(): List<VideoItem> {
     return map { if (it.badge == FollowedBadge && it.ownerMid in mutual) it.copy(badge = MutualBadge) else it }
 }
 
-/** Flutter's RecommendFilter: true = keep. */
-private fun keepRcmd(item: VideoItem, followed: Boolean): Boolean {
+/** Flutter's RecommendFilter + local title keyword/regex block: true = keep. */
+private fun keepRcmd(item: VideoItem, followed: Boolean, titleSpec: RcmdTitleFilterSpec): Boolean {
     if (followed && RcmdExemptFollowed.value) return true
+    if (!titleSpec.isEmpty && titleSpec.matchesTitle(item.title)) return false
     val minDuration = RcmdMinDuration.value
     if (minDuration > 0 && item.duration > 0 && item.duration < minDuration) return false
     val ratio = RcmdMinLikeRatio.value
@@ -343,10 +344,11 @@ internal object HomeApi {
             wbi = true,
         ).asObj
         val blocked = Blacklist.mids.value
+        val titleSpec = RcmdTitleFilterSpec.of(RcmdTitleBlockRules.value)
         return data.arr("item").objects()
             .mapNotNull { it.toWebRcmd() }
             .filter { (item, followed) ->
-                keepRcmd(item, followed) && (item.ownerMid <= 0 || item.ownerMid !in blocked)
+                keepRcmd(item, followed, titleSpec) && (item.ownerMid <= 0 || item.ownerMid !in blocked)
             }
             .map { (item, followed) -> WebRcmdCandidate(item, followed) }
     }
@@ -375,8 +377,9 @@ internal object HomeApi {
         val raw = data.arr("items").objects()
         val nextIdx = raw.minOfOrNull { it.long("idx") }?.takeIf { it > 0 } ?: (idx + raw.size)
         val blocked = Blacklist.mids.value
+        val titleSpec = RcmdTitleFilterSpec.of(RcmdTitleBlockRules.value)
         val list = raw.mapNotNull { it.toAppRcmd() }
-            .filter { (item, followed, _) -> keepRcmd(item, followed) && item.ownerMid !in blocked }
+            .filter { (item, followed, _) -> keepRcmd(item, followed, titleSpec) && item.ownerMid !in blocked }
         // Same length and order as the refs: the badge pass only relabels.
         return AppRcmdPage(list.map { it.first }.withMutualBadges().withFaces(), list.map { it.third }, nextIdx)
     }

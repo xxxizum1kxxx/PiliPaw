@@ -253,8 +253,20 @@ class VideoDetailViewModel(private val route: Route.Video) : ViewModel() {
 
     private suspend fun loadTags() {
         if (bvid.isEmpty()) return
-        runCatching { BiliClient.getData("/x/tag/archive/tags", mapOf("bvid" to bvid)) }
-            .onSuccess { el -> tags = el.asArr?.objects()?.map { it.str("tag_name") }?.filter { it.isNotEmpty() }.orEmpty() }
+        for (endpoint in listOf("/x/web-interface/view/detail/tag", "/x/tag/archive/tags")) {
+            val fetched = try {
+                BiliClient.getData(endpoint, mapOf("bvid" to bvid))
+                    .asArr?.objects()?.map { it.str("tag_name") }?.filter { it.isNotEmpty() }.orEmpty()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (fetched != null) {
+                tags = fetched
+                return
+            }
+        }
     }
 
     /** Switch to another part (分P) of the current video. */

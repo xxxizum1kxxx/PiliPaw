@@ -1,7 +1,5 @@
 package com.gpo.pilipala.feature.home
 
-import com.gpo.pilipala.ui.components.VideoItem
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -34,7 +32,26 @@ class WebRcmdFilterTest {
     }
 
     @Test
-    fun selectHomogeneousBatchHandlesTabletColumnsAndHeavyFilterFallback() {
+    fun selectHomogeneousBatchHandlesTitleFilteredPoolAndTabletColumns() {
+        // Simulate 24-item Web pool after dropping title-matched items + odd single-line titles:
+        val spec = RcmdTitleFilterSpec.of("预制菜\n/gta\\s*6/")
+        val rawTitles24 = listOf(
+            "S_日本预制菜评测", // dropped
+            "T1",
+            "S1",
+            "T_《GTA 6》罪恶海滩演示", // dropped
+            "S2", "S3", "T2", "S4", "T3", "T4", "S5", "T5",
+            "T6", "S6", "T7", "T8", "S7", "T9", "S8", "S9",
+            "T10", "T11", "S10", "T12",
+        )
+        val surviving = rawTitles24.filterNot { spec.matchesTitle(it) }
+        val selected12 = selectHomogeneousBatch(surviving, targetCount = 12, columns = 2, isTall = { it.startsWith("T") })
+        assertEquals(12, selected12.size)
+        assertTrue(selected12.none { spec.matchesTitle(it) })
+        selected12.chunked(2).forEach { row ->
+            assertEquals(row[0].startsWith("T"), row[1].startsWith("T"))
+        }
+
         // 3 columns with target 10 -> 3 rows = 9 items; all rows homogeneous.
         val pool = (1..24).map { i -> if (i % 2 == 0) "T$i" else "S$i" }
         val cols3 = selectHomogeneousBatch(pool, targetCount = 10, columns = 3, isTall = isTallPrefix)
@@ -73,86 +90,32 @@ class WebRcmdFilterTest {
     }
 
     @Test
-    fun rcmdTagRulesAndSpecNormalizeExactAndRegexMatching() {
-        val parsed = RcmdTagRules.parse("  #AI \n ai \n /考研/ \n /#保留/ \n\n // ")
-        assertEquals(listOf("AI", "/考研/", "/#保留/"), parsed)
-        assertEquals("AI", RcmdTagRules.display("AI"))
-        assertEquals("考研", RcmdTagRules.display("/考研/"))
+    fun rcmdTitleRulesAndSpecMatchGrepIAndRegexSafely() {
+        val parsed = RcmdTitleRules.parse("  #Shorts \n gta \n GTA \n /震惊.*竟然/ \n /[invalid/ \n\n // ")
+        assertEquals(listOf("#Shorts", "gta", "/震惊.*竟然/", "/[invalid/"), parsed)
+        assertEquals("#Shorts", RcmdTitleRules.display("#Shorts"))
+        assertEquals("震惊.*竟然", RcmdTitleRules.display("/震惊.*竟然/"))
+        assertFalse(RcmdTitleRules.validRegex("[invalid"))
+        assertTrue(RcmdTitleRules.validRegex("gta\\s*6"))
 
-        val spec = RcmdTagFilterSpec.of(RcmdTagRules.join(parsed))
-        // Exact match is case-insensitive and does not substring-match "AIMer".
-        assertFalse(spec.matches(listOf("AIMer", "音乐")))
-        assertTrue(spec.matches(listOf("ai")))
-        assertTrue(spec.matches(listOf("Ai")))
-
-        // Regex matches substring anywhere in tag name.
-        assertTrue(spec.matches(listOf("27考研")))
-        assertTrue(spec.matches(listOf("考研英语")))
-        assertTrue(spec.matches(listOf("#保留标签")))
-        assertFalse(spec.matches(listOf("编程", "Kotlin")))
-    }
-
-    @Test
-    fun webTagCacheFilterStopsAfterWaveOneWhenSufficientAndSpillsToWaveTwoWhenNeeded() = runBlocking {
-        fun cand(id: Int, followed: Boolean = false) = WebRcmdCandidate(
-            item = VideoItem(bvid = "BV$id", title = "T$id"),
-            followed = followed,
+        // Batch plain input splitting on ASCII & Chinese commas preserves # and deduplicates case-insensitively.
+        assertEquals(
+            listOf("#Shorts", "预制菜", "gta"),
+            RcmdTitleRules.splitPlainInput(" #Shorts，预制菜, gta , GTA, /regex/ "),
         )
 
-        val all24 = (1..24).map { cand(it) }
+        val spec = RcmdTitleFilterSpec.of(RcmdTitleRules.join(parsed) + "\n/gta\\s*6/\n预制菜")
+        // grep -i case-insensitive substring matching
+        assertTrue(spec.matchesTitle("《GTA 6》罪恶海滩预告片"))
+        assertTrue(spec.matchesTitle("今日份 #shorts 合集"))
+        assertTrue(spec.matchesTitle("日本预制菜评测"))
 
-        // Empty spec -> 0 network fetches.
-        val fetchedEmpty = mutableListOf<String>()
-        val noBlockKept = WebTagCache.filterCandidatesByTags(
-            candidates = all24,
-            spec = RcmdTagFilterSpec.of(""),
-            exemptFollowed = true,
-            waveOneSize = 16,
-            hasEnough = { it.size >= 12 },
-            fetchTags = { bvid ->
-                fetchedEmpty += bvid
-                emptyList()
-            },
-        )
-        assertEquals(24, noBlockKept.size)
-        assertTrue(fetchedEmpty.isEmpty())
+        // regex case-insensitive matching
+        assertTrue(spec.matchesTitle("震惊！他竟然在深夜写代码"))
+        assertTrue(spec.matchesTitle("GTA6 实机泄露"))
 
-        // Wave 1 drops only 2 items (14 survive >= target 12) -> never fetches wave 2 (BV17..BV24).
-        val fetchedWave1 = mutableListOf<String>()
-        val wave1Kept = WebTagCache.filterCandidatesByTags(
-            candidates = all24,
-            spec = RcmdTagFilterSpec.of("广告"),
-            exemptFollowed = true,
-            waveOneSize = 16,
-            hasEnough = { it.size >= 12 },
-            fetchTags = { bvid ->
-                fetchedWave1 += bvid
-                if (bvid == "BV1" || bvid == "BV2") listOf("广告") else listOf("日常")
-            },
-        )
-        assertEquals(14, wave1Kept.size)
-        assertEquals(16, fetchedWave1.size)
-        assertTrue(fetchedWave1.none { it.removePrefix("BV").toInt() > 16 })
-
-        // Wave 1 drops 10 items (only 6 survive < target 12) -> spills over to wave 2.
-        val fetchedWave2 = mutableListOf<String>()
-        val candidatesWithFollow = (1..24).map { cand(it, followed = (it == 1)) }
-        val wave2Kept = WebTagCache.filterCandidatesByTags(
-            candidates = candidatesWithFollow,
-            spec = RcmdTagFilterSpec.of("广告"),
-            exemptFollowed = true,
-            waveOneSize = 16,
-            hasEnough = { it.size >= 12 },
-            fetchTags = { bvid ->
-                fetchedWave2 += bvid
-                val num = bvid.removePrefix("BV").toInt()
-                if (num in 1..10) listOf("广告") else listOf("游戏")
-            },
-        )
-        // BV1 has "广告" tag too, but is exempted because followed = true -> never even fetched!
-        assertFalse("BV1" in fetchedWave2)
-        assertEquals(23, fetchedWave2.size)
-        assertTrue(wave2Kept.any { it.bvid == "BV1" })
-        assertEquals(15, wave2Kept.size)
+        // unrelated titles are kept
+        assertFalse(spec.matchesTitle("Kotlin Compose 性能优化指南"))
+        assertFalse(spec.matchesTitle(""))
     }
 }

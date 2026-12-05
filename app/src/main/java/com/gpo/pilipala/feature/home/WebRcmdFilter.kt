@@ -1,13 +1,23 @@
 package com.gpo.pilipala.feature.home
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,18 +26,16 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -36,8 +44,10 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,39 +56,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.gpo.pilipala.core.net.BiliClient
-import com.gpo.pilipala.core.net.asArr
-import com.gpo.pilipala.core.net.objects
-import com.gpo.pilipala.core.net.str
 import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.ui.components.SheetInsets
 import com.gpo.pilipala.ui.components.VideoItem
 import com.gpo.pilipala.ui.components.rememberSheetProperties
+import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.pilipala.ui.theme.YoinMotion
-import com.gpo.pilipala.ui.theme.YoinShapeTokens
 import com.gpo.yoin.symbols.YoinSymbols
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
-// ── Feature-owned Web recommend pool & tag filter settings ──────────────────
+// ── Feature-owned Web recommend pool & title block settings ──────────────────
 
 internal const val WebRcmdFetchSize = 24
 
 /** Target item count per Web recommend refresh/page (8, 10, 12, or 16). */
 internal val RcmdWebDisplayCount = AppSettings.register("rcmd_web_display_count", 12)
 
-/** Blocked video tags for Web recommendations, one per line (`/pattern/` for regex). */
-internal val RcmdBlockedTags = AppSettings.register("rcmd_web_blocked_tags", "")
+/** Blocked title rules for recommendations, one per line (`grep -i` keyword or `/regex/`). */
+internal val RcmdTitleBlockRules = AppSettings.register("rcmd_title_block_rules", "")
 
 @Immutable
 internal data class WebRcmdCandidate(
@@ -86,16 +89,14 @@ internal data class WebRcmdCandidate(
     val followed: Boolean,
 )
 
-// ── Tag rules & matcher ─────────────────────────────────────────────────────
+// ── Title block rules & grep -i / regex matcher ─────────────────────────────
 
-internal object RcmdTagRules {
+internal object RcmdTitleRules {
     fun isRegex(rule: String): Boolean = rule.length >= 3 && rule.startsWith('/') && rule.endsWith('/')
 
     fun normalize(rawRule: String): String {
         val trimmed = rawRule.trim()
-        if (trimmed.isEmpty() || trimmed == "//") return ""
-        if (isRegex(trimmed)) return trimmed
-        return trimmed.trimStart('#').trim()
+        return if (trimmed.isEmpty() || trimmed == "//") "" else trimmed
     }
 
     fun parse(raw: String): List<String> =
@@ -106,141 +107,81 @@ internal object RcmdTagRules {
 
     fun join(rules: List<String>): String = rules.joinToString("\n")
 
-    /** What the list shows: regex rules drop their enclosing slashes; plain rules stay as-is. */
+    /** What the list shows: regex rules drop their enclosing slashes; keywords stay as-is. */
     fun display(rule: String): String = if (isRegex(rule)) rule.substring(1, rule.length - 1) else rule
 
     fun validRegex(pattern: String): Boolean = runCatching { Regex(pattern) }.isSuccess
+
+    /** Splits comma / Chinese comma / newline separated plain keyword entries and deduplicates them. */
+    fun splitPlainInput(input: String): List<String> =
+        input.split(',', '，', '\n')
+            .map(::normalize)
+            .filter { it.isNotEmpty() && !isRegex(it) }
+            .distinctBy { it.lowercase() }
 
     fun add(rule: String) {
         val normalized = normalize(rule)
         if (normalized.isEmpty()) return
         if (isRegex(normalized) && !validRegex(display(normalized))) return
-        val list = parse(RcmdBlockedTags.value)
+        val list = parse(RcmdTitleBlockRules.value)
         if (list.any { it.equals(normalized, ignoreCase = true) }) return
-        AppSettings.set(RcmdBlockedTags, join(list + normalized))
+        AppSettings.set(RcmdTitleBlockRules, join(list + normalized))
+    }
+
+    fun addPlainBatch(input: String) {
+        val incoming = splitPlainInput(input)
+        if (incoming.isEmpty()) return
+        val current = parse(RcmdTitleBlockRules.value)
+        val merged = (current + incoming).distinctBy { it.lowercase() }
+        if (merged.size != current.size) {
+            AppSettings.set(RcmdTitleBlockRules, join(merged))
+        }
     }
 
     fun remove(rule: String) {
         val normalized = normalize(rule)
-        val remaining = parse(RcmdBlockedTags.value).filterNot { it.equals(normalized, ignoreCase = true) }
-        AppSettings.set(RcmdBlockedTags, join(remaining))
+        val remaining = parse(RcmdTitleBlockRules.value).filterNot { it.equals(normalized, ignoreCase = true) }
+        AppSettings.set(RcmdTitleBlockRules, join(remaining))
+    }
+
+    fun clear() {
+        if (RcmdTitleBlockRules.value.isNotEmpty()) {
+            AppSettings.set(RcmdTitleBlockRules, "")
+        }
     }
 }
 
 @Immutable
-internal class RcmdTagFilterSpec(
-    val exactTags: Set<String>,
+internal class RcmdTitleFilterSpec(
+    val keywords: List<String>,
     val regexes: List<Regex>,
 ) {
-    val isEmpty: Boolean get() = exactTags.isEmpty() && regexes.isEmpty()
+    val isEmpty: Boolean get() = keywords.isEmpty() && regexes.isEmpty()
 
-    fun matches(tags: List<String>): Boolean {
-        if (isEmpty || tags.isEmpty()) return false
-        for (rawTag in tags) {
-            val tag = rawTag.trim()
-            if (tag.isEmpty()) continue
-            if (tag.lowercase() in exactTags) return true
-            if (regexes.any { it.containsMatchIn(tag) }) return true
+    /** Matches like `grep -i` (case-insensitive substring) or `grep -iE` (`/regex/`). */
+    fun matchesTitle(title: String): Boolean {
+        if (isEmpty || title.isEmpty()) return false
+        if (keywords.isNotEmpty()) {
+            val lower = title.lowercase()
+            if (keywords.any { lower.contains(it) }) return true
         }
-        return false
+        return regexes.any { it.containsMatchIn(title) }
     }
 
     companion object {
-        fun of(raw: String): RcmdTagFilterSpec {
-            val exact = HashSet<String>()
+        fun of(raw: String): RcmdTitleFilterSpec {
+            val keywords = ArrayList<String>()
             val regexes = ArrayList<Regex>()
-            for (rule in RcmdTagRules.parse(raw)) {
-                if (RcmdTagRules.isRegex(rule)) {
+            for (rule in RcmdTitleRules.parse(raw)) {
+                if (RcmdTitleRules.isRegex(rule)) {
                     runCatching { Regex(rule.substring(1, rule.length - 1), RegexOption.IGNORE_CASE) }
                         .getOrNull()?.let(regexes::add)
                 } else {
-                    exact.add(rule.lowercase())
+                    keywords.add(rule.lowercase())
                 }
             }
-            return RcmdTagFilterSpec(exact, regexes)
+            return RcmdTitleFilterSpec(keywords, regexes)
         }
-    }
-}
-
-// ── Bounded tag LRU cache & wave-based filtering ────────────────────────────
-
-internal object WebTagCache {
-    private const val MaxEntries = 512
-    private const val ConcurrencyLimit = 6
-
-    private val lock = Any()
-    private val cache = object : LinkedHashMap<String, List<String>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>): Boolean =
-            size > MaxEntries
-    }
-
-    fun getCached(bvid: String): List<String>? {
-        if (bvid.isBlank()) return null
-        return synchronized(lock) { cache[bvid] }
-    }
-
-    fun put(bvid: String, tags: List<String>) {
-        if (bvid.isBlank()) return
-        synchronized(lock) { cache[bvid] = tags }
-    }
-
-    suspend fun getOrFetch(bvid: String): List<String> {
-        if (bvid.isBlank()) return emptyList()
-        getCached(bvid)?.let { return it }
-        return try {
-            val el = BiliClient.getData("/x/tag/archive/tags", mapOf("bvid" to bvid))
-            val tags = el.asArr?.objects()
-                ?.map { it.str("tag_name").trim() }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-            put(bvid, tags)
-            tags
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            emptyList()
-        }
-    }
-
-    /**
-     * Filters [candidates] by blocked tag [spec] in waves using bounded concurrency.
-     * Returns immediately with 0 extra tag requests when [spec] is empty, skips followed UPs
-     * when [exemptFollowed] is enabled, and stops after wave 1 if [hasEnough] is already met.
-     */
-    suspend fun filterCandidatesByTags(
-        candidates: List<WebRcmdCandidate>,
-        spec: RcmdTagFilterSpec,
-        exemptFollowed: Boolean,
-        waveOneSize: Int,
-        hasEnough: suspend (List<VideoItem>) -> Boolean,
-        fetchTags: suspend (String) -> List<String> = ::getOrFetch,
-    ): List<VideoItem> {
-        if (candidates.isEmpty()) return emptyList()
-        if (spec.isEmpty) return candidates.map { it.item }
-
-        val firstWaveSize = waveOneSize.coerceAtLeast(1)
-        val wave1 = candidates.take(firstWaveSize)
-        val wave2 = candidates.drop(firstWaveSize)
-
-        suspend fun filterWave(wave: List<WebRcmdCandidate>): List<VideoItem> = coroutineScope {
-            val sem = Semaphore(ConcurrencyLimit)
-            wave.map { candidate ->
-                async {
-                    val item = candidate.item
-                    if ((candidate.followed && exemptFollowed) || item.bvid.isBlank()) {
-                        item
-                    } else {
-                        val tags = sem.withPermit { fetchTags(item.bvid) }
-                        if (spec.matches(tags)) null else item
-                    }
-                }
-            }.awaitAll().filterNotNull()
-        }
-
-        val keptWave1 = filterWave(wave1)
-        if (wave2.isEmpty() || hasEnough(keptWave1)) return keptWave1
-        val keptWave2 = filterWave(wave2)
-        return keptWave1 + keptWave2
     }
 }
 
@@ -250,19 +191,6 @@ internal fun webTargetRows(targetCount: Int, columns: Int): Int {
     val safeTarget = targetCount.coerceAtLeast(1)
     if (columns <= 1) return safeTarget
     return ((safeTarget + columns / 2) / columns).coerceAtLeast(1)
-}
-
-internal fun <T> hasEnoughHomogeneousRows(
-    candidates: List<T>,
-    targetCount: Int,
-    columns: Int,
-    isTall: ((T) -> Boolean)?,
-): Boolean {
-    if (columns <= 1 || isTall == null) return candidates.size >= targetCount.coerceAtLeast(1)
-    val targetRows = webTargetRows(targetCount, columns)
-    val tallCount = candidates.count(isTall)
-    val shortCount = candidates.size - tallCount
-    return (tallCount / columns) + (shortCount / columns) >= targetRows
 }
 
 /**
@@ -336,26 +264,22 @@ internal fun <T> compactRowIndices(
     return out
 }
 
-// ── Blocked tags settings sheet ─────────────────────────────────────────────
-
-private fun tagRuleShape(index: Int, count: Int): Shape {
-    val big = 20.dp
-    val small = 6.dp
-    return RoundedCornerShape(
-        topStart = if (index == 0) big else small,
-        topEnd = if (index == 0) big else small,
-        bottomStart = if (index == count - 1) big else small,
-        bottomEnd = if (index == count - 1) big else small,
-    )
-}
+// ── Title block settings sheet ──────────────────────────────────────────────
 
 /**
- * Web recommend blocked-tags sheet: add an exact tag name or `/regex/`, remove with one tap.
- * Mirrors [com.gpo.pilipala.feature.player.DanmakuBlockRulesSheet] in Yoin / M3 Expressive style.
+ * Recommend title-block sheet: M3 Expressive chip cloud with inline count,
+ * two-step clear confirmation, keyword (comma-batch, `grep -i`) or `/regex/` entry,
+ * and tactile removal.
  */
 @Composable
-internal fun RcmdBlockedTagsSheet(onDismiss: () -> Unit) {
+internal fun RcmdTitleBlockSheet(onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = LocalHapticFeedback.current
+    val raw by RcmdTitleBlockRules.state.collectAsState()
+    val rules = remember(raw) { RcmdTitleRules.parse(raw) }
+    var confirmClear by remember { mutableStateOf(false) }
+    LaunchedEffect(rules.size) { confirmClear = false }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -368,38 +292,104 @@ internal fun RcmdBlockedTagsSheet(onDismiss: () -> Unit) {
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(
-                "屏蔽标签",
-                style = MaterialTheme.typography.headlineSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-            RcmdBlockedTagsEditor()
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "标题屏蔽",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                AnimatedVisibility(
+                    visible = rules.isNotEmpty(),
+                    enter = fadeIn(YoinMotion.defaultEffectsSpec()) + scaleIn(YoinMotion.fastSpatialSpec(), initialScale = 0.7f),
+                    exit = fadeOut(YoinMotion.fastEffectsSpec()) + scaleOut(YoinMotion.fastSpatialSpec(), targetScale = 0.7f),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ) {
+                        Text(
+                            rules.size.toString(),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                AnimatedVisibility(
+                    visible = rules.size >= 2,
+                    enter = fadeIn(YoinMotion.defaultEffectsSpec()),
+                    exit = fadeOut(YoinMotion.fastEffectsSpec()),
+                ) {
+                    val clearBg by animateColorAsState(
+                        if (confirmClear) MaterialTheme.colorScheme.errorContainer else Color.Transparent,
+                        YoinMotion.defaultEffectsSpec(),
+                        label = "clearRulesBg",
+                    )
+                    val clearFg by animateColorAsState(
+                        if (confirmClear) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        YoinMotion.defaultEffectsSpec(),
+                        label = "clearRulesFg",
+                    )
+                    Surface(
+                        onClick = {
+                            if (confirmClear) {
+                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                RcmdTitleRules.clear()
+                                confirmClear = false
+                            } else {
+                                haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                                confirmClear = true
+                            }
+                        },
+                        shape = CircleShape,
+                        color = clearBg,
+                        contentColor = clearFg,
+                    ) {
+                        Text(
+                            if (confirmClear) "确认清空" else "清空",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            RcmdTitleBlockEditor(rules = rules)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RcmdBlockedTagsEditor(modifier: Modifier = Modifier) {
+internal fun RcmdTitleBlockEditor(
+    rules: List<String>,
+    modifier: Modifier = Modifier,
+) {
     val haptics = LocalHapticFeedback.current
-    val raw by RcmdBlockedTags.state.collectAsState()
-    val rules = remember(raw) { RcmdTagRules.parse(raw) }
     var input by remember { mutableStateOf("") }
     var regex by remember { mutableStateOf(false) }
-    val candidate = remember(input, regex) {
-        if (regex) "/${input.trim()}/" else RcmdTagRules.normalize(input)
+    val plainBatch = remember(input, regex) {
+        if (regex) emptyList() else RcmdTitleRules.splitPlainInput(input)
     }
     val valid = if (regex) {
-        input.isNotBlank() && RcmdTagRules.validRegex(input.trim())
+        input.isNotBlank() && RcmdTitleRules.validRegex(input.trim())
     } else {
-        candidate.isNotEmpty()
+        plainBatch.isNotEmpty()
     }
     val submit = {
         if (valid) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            RcmdTagRules.add(candidate)
+            if (regex) {
+                RcmdTitleRules.add("/${input.trim()}/")
+            } else {
+                RcmdTitleRules.addPlainBatch(input)
+            }
             input = ""
         }
     }
@@ -409,7 +399,7 @@ internal fun RcmdBlockedTagsEditor(modifier: Modifier = Modifier) {
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         ) {
-            listOf(false to "标签", true to "正则").forEachIndexed { i, (isRegex, label) ->
+            listOf(false to "关键词", true to "正则").forEachIndexed { i, (isRegex, label) ->
                 ToggleButton(
                     checked = regex == isRegex,
                     onCheckedChange = {
@@ -428,7 +418,7 @@ internal fun RcmdBlockedTagsEditor(modifier: Modifier = Modifier) {
                 value = input,
                 onValueChange = { input = it.replace("\n", "") },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text(if (regex) "正则表达式" else "标签名") },
+                placeholder = { Text(if (regex) "正则表达式" else "标题关键词") },
                 singleLine = true,
                 isError = regex && input.isNotBlank() && !valid,
                 shape = CircleShape,
@@ -454,65 +444,139 @@ internal fun RcmdBlockedTagsEditor(modifier: Modifier = Modifier) {
                 Icon(YoinSymbols.Add, contentDescription = "添加")
             }
         }
-        AnimatedVisibility(
-            visible = rules.isNotEmpty(),
-            enter = fadeIn(YoinMotion.defaultEffectsSpec()) + expandVertically(YoinMotion.defaultSpatialSpec()),
-            exit = fadeOut(YoinMotion.fastEffectsSpec()) + shrinkVertically(YoinMotion.defaultSpatialSpec()),
+        val bodyEnter = YoinMotion.defaultEffectsSpec<Float>()
+        val bodyExit = YoinMotion.fastEffectsSpec<Float>()
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .animateContentSize(YoinMotion.defaultSpatialSpec()),
+            shape = ContinuousRoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
-            LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = 360.dp).animateContentSize(YoinMotion.defaultSpatialSpec()),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                itemsIndexed(rules, key = { _, r -> r }) { i, rule ->
-                    Surface(
-                        shape = tagRuleShape(i, rules.size),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth().animateItem(
-                            fadeInSpec = YoinMotion.defaultEffectsSpec(),
-                            placementSpec = YoinMotion.defaultSpatialSpec(),
-                            fadeOutSpec = YoinMotion.fastEffectsSpec(),
-                        ),
+            AnimatedContent(
+                targetState = rules.isEmpty(),
+                transitionSpec = {
+                    fadeIn(bodyEnter) togetherWith fadeOut(bodyExit)
+                },
+                label = "titleBlockBody",
+            ) { empty ->
+                if (empty) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            Modifier.heightIn(min = 52.dp).padding(start = 16.dp, end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    MaterialShapes.Cookie9Sided.toShape(),
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                RcmdTagRules.display(rule),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
+                            Icon(
+                                YoinSymbols.Block,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
                             )
-                            if (RcmdTagRules.isRegex(rule)) {
-                                Spacer(Modifier.width(8.dp))
-                                Surface(
-                                    shape = YoinShapeTokens.Full,
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                ) {
-                                    Text(
-                                        "正则",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(
-                                onClick = {
+                        }
+                        Text(
+                            "暂无屏蔽规则",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rules.forEach { rule ->
+                            TitleRuleChip(
+                                rule = rule,
+                                onRemove = {
                                     haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                                    RcmdTagRules.remove(rule)
+                                    RcmdTitleRules.remove(rule)
                                 },
-                                shapes = IconButtonDefaults.shapes(),
-                            ) {
-                                Icon(YoinSymbols.Close, contentDescription = "移除", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun TitleRuleChip(
+    rule: String,
+    onRemove: () -> Unit,
+) {
+    val isRegex = RcmdTitleRules.isRegex(rule)
+    val label = RcmdTitleRules.display(rule)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) 8.dp else 12.dp,
+        animationSpec = YoinMotion.fastSpatialSpec(),
+        label = "titleRuleCorner",
+    )
+    val scheme = MaterialTheme.colorScheme
+    val container = if (isRegex) scheme.tertiaryContainer else scheme.secondaryContainer
+    val content = if (isRegex) scheme.onTertiaryContainer else scheme.onSecondaryContainer
+
+    Surface(
+        onClick = onRemove,
+        interactionSource = interaction,
+        shape = ContinuousRoundedCornerShape(corner),
+        color = container,
+        contentColor = content,
+        modifier = Modifier.semantics {
+            role = Role.Button
+            contentDescription = "移除 $label"
+        },
+    ) {
+        Row(
+            Modifier
+                .heightIn(min = 36.dp)
+                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (isRegex) {
+                Surface(
+                    shape = CircleShape,
+                    color = content.copy(alpha = 0.14f),
+                    contentColor = content,
+                ) {
+                    Text(
+                        "正则",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Icon(
+                YoinSymbols.Close,
+                contentDescription = null,
+                tint = content.copy(alpha = 0.72f),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }

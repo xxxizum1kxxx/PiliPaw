@@ -15,16 +15,11 @@ import com.gpo.pilipala.ui.components.Page
 import com.gpo.pilipala.ui.components.VideoItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
@@ -88,7 +83,7 @@ internal class RcmdViewModel : ViewModel() {
             }
         }
         viewModelScope.launch {
-            RcmdBlockedTags.state.drop(1).collect { raw -> onBlockedTagsChanged(raw) }
+            RcmdTitleBlockRules.state.drop(1).collect { raw -> onTitleBlockRulesChanged(raw) }
         }
         // 单列 shows UP avatars, which the app feed only gets with a request of its own.
         viewModelScope.launch {
@@ -111,6 +106,9 @@ internal class RcmdViewModel : ViewModel() {
         }
     }
 
+    private fun isFollowedCard(item: VideoItem): Boolean =
+        item.feedKey() in followedKeys || item.badge == "已关注" || item.badge == "互相关注"
+
     fun updateLayoutMetrics(columns: Int, single: Boolean, isTall: ((VideoItem) -> Boolean)?) {
         val safeCols = columns.coerceAtLeast(1)
         layoutColumns = safeCols
@@ -122,15 +120,13 @@ internal class RcmdViewModel : ViewModel() {
             if (AppSettings.rcmdSource.value == "web" && feed.lastSeenAnchorKey == null && feed.items.isNotEmpty()) {
                 val cols = if (single) 1 else safeCols
                 val effectiveIsTall = if (single || cols <= 1) null else isTall
-                val spec = RcmdTagFilterSpec.of(RcmdBlockedTags.value)
+                val spec = RcmdTitleFilterSpec.of(RcmdTitleBlockRules.value)
                 val exempt = RcmdExemptFollowed.value
                 val usablePool = if (spec.isEmpty) {
                     pool
                 } else {
                     pool.filterNot { item ->
-                        item.bvid.isNotBlank() &&
-                            !(exempt && item.feedKey() in followedKeys) &&
-                            (WebTagCache.getCached(item.bvid)?.let { spec.matches(it) } == true)
+                        !(exempt && isFollowedCard(item)) && spec.matchesTitle(item.title)
                     }
                 }
                 val reselected = selectHomogeneousBatch(usablePool, RcmdWebDisplayCount.value, cols, effectiveIsTall)
@@ -161,37 +157,15 @@ internal class RcmdViewModel : ViewModel() {
         feed.removeWhere { it.feedKey() == key }
     }
 
-    private suspend fun onBlockedTagsChanged(raw: String) {
-        if (AppSettings.rcmdSource.value != "web") return
-        val spec = RcmdTagFilterSpec.of(raw)
+    private fun onTitleBlockRulesChanged(raw: String) {
+        val spec = RcmdTitleFilterSpec.of(raw)
         if (spec.isEmpty) {
             if (feed.items.isEmpty()) feed.refresh()
             return
         }
         val exemptFollowed = RcmdExemptFollowed.value
-        fun matchesCached(item: VideoItem, currentSpec: RcmdTagFilterSpec): Boolean {
-            if (item.bvid.isBlank()) return false
-            if (exemptFollowed && item.feedKey() in followedKeys) return false
-            val cached = WebTagCache.getCached(item.bvid) ?: return false
-            return currentSpec.matches(cached)
-        }
-        feed.removeWhere { matchesCached(it, spec) }
-
-        val uncached = feed.items.filter { item ->
-            item.bvid.isNotBlank() &&
-                !(exemptFollowed && item.feedKey() in followedKeys) &&
-                WebTagCache.getCached(item.bvid) == null
-        }
-        if (uncached.isEmpty()) return
-        withContext(Dispatchers.Default) {
-            coroutineScope {
-                val sem = Semaphore(6)
-                uncached.map { item -> async { sem.withPermit { WebTagCache.getOrFetch(item.bvid) } } }.awaitAll()
-            }
-        }
-        val latestSpec = RcmdTagFilterSpec.of(RcmdBlockedTags.value)
-        if (!latestSpec.isEmpty) {
-            feed.removeWhere { matchesCached(it, latestSpec) }
+        feed.removeWhere { item ->
+            !(exemptFollowed && isFollowedCard(item)) && spec.matchesTitle(item.title)
         }
     }
 
@@ -210,6 +184,7 @@ internal class RcmdViewModel : ViewModel() {
             k !in existingKeys && seen.add(k)
         }
         deduped.forEach { if (it.followed) followedKeys.add(it.item.feedKey()) }
+        val dedupedItems = deduped.map { it.item }
 
         val single = layoutSingle
         val cols = if (single) 1 else layoutColumns.coerceAtLeast(1)
@@ -217,11 +192,11 @@ internal class RcmdViewModel : ViewModel() {
         val target = RcmdWebDisplayCount.value
 
         // Pre-classify <= 24 candidates on Main.immediate so Compose TextMeasurer is never touched off-main.
-        val tallKeys: Set<Any>? = if (tallClassifier != null && deduped.isNotEmpty()) {
+        val tallKeys: Set<Any>? = if (tallClassifier != null && dedupedItems.isNotEmpty()) {
             withContext(Dispatchers.Main.immediate) {
                 val activeClassifier = layoutIsTall ?: tallClassifier
-                deduped.mapNotNullTo(HashSet(deduped.size)) { c ->
-                    if (activeClassifier(c.item)) c.item.feedKey() else null
+                dedupedItems.mapNotNullTo(HashSet(dedupedItems.size)) { item ->
+                    if (activeClassifier(item)) item.feedKey() else null
                 }
             }
         } else {
@@ -229,20 +204,10 @@ internal class RcmdViewModel : ViewModel() {
         }
         val isTallFromSet: ((VideoItem) -> Boolean)? = tallKeys?.let { keys -> { item -> item.feedKey() in keys } }
 
-        val spec = RcmdTagFilterSpec.of(RcmdBlockedTags.value)
-        val waveOneSize = if (cols <= 1) target + 2 else webTargetRows(target, cols) * cols + cols * 2
-        val filtered = WebTagCache.filterCandidatesByTags(
-            candidates = deduped,
-            spec = spec,
-            exemptFollowed = RcmdExemptFollowed.value,
-            waveOneSize = waveOneSize,
-            hasEnough = { kept -> hasEnoughHomogeneousRows(kept, target, cols, isTallFromSet) },
-        )
-
-        val selected = selectHomogeneousBatch(filtered, target, cols, isTallFromSet)
+        val selected = selectHomogeneousBatch(dedupedItems, target, cols, isTallFromSet)
         val enriched = HomeApi.enrichWebRcmd(selected)
         withContext(Dispatchers.Main.immediate) {
-            initialWebPool = if (reset && !layoutSingle && layoutIsTall == null) filtered else null
+            initialWebPool = if (reset && !layoutSingle && layoutIsTall == null) dedupedItems else null
         }
         return enriched
     }

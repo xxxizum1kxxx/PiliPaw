@@ -239,24 +239,14 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
     }
     menu?.let { item ->
         val ref = vm.appRef(item)
-        val reasons = if (ref != null) {
-            ref.reasons.map { reason -> DeclineReason(reason.name, feedback = reason.feedback) { FeedActions.dislikeApp(ref, reason) } }
-        } else if (rcmdSource == "web" && item.bvid.isNotEmpty()) {
-            var itemTags by remember(item.bvid) { mutableStateOf(WebTagCache.getCached(item.bvid).orEmpty()) }
-            LaunchedEffect(item.bvid) {
-                if (itemTags.isEmpty()) itemTags = WebTagCache.getOrFetch(item.bvid)
-            }
-            listOf(DeclineReason("隐藏此视频") {}) +
-                itemTags.map { tag -> DeclineReason("不想看标签：$tag") { RcmdTagRules.add(tag) } }
-        } else {
-            emptyList()
-        }
         FeedCardSheet(
             item = item,
             onDismiss = { menu = null },
             onRemove = { vm.remove(item) },
             dislike = ref?.let { r -> suspend { FeedActions.dislikeApp(r) } },
-            declineReasons = reasons,
+            declineReasons = ref?.let { r ->
+                r.reasons.map { reason -> DeclineReason(reason.name, feedback = reason.feedback) { FeedActions.dislikeApp(r, reason) } }
+            }.orEmpty(),
         )
     }
 }
