@@ -28,6 +28,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +58,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.graphics.shapes.Morph
 import coil3.SingletonImageLoader
@@ -75,6 +77,10 @@ import com.gpo.pilipala.feature.home.RcmdExemptFollowed
 import com.gpo.pilipala.feature.home.RcmdKeepOnRefresh
 import com.gpo.pilipala.feature.home.RcmdMinDuration
 import com.gpo.pilipala.feature.home.RcmdMinLikeRatio
+import com.gpo.pilipala.feature.home.RcmdTitleBlockRules
+import com.gpo.pilipala.feature.home.RcmdTitleBlockSheet
+import com.gpo.pilipala.feature.home.RcmdTitleRules
+import com.gpo.pilipala.feature.home.RcmdWebDisplayCount
 import com.gpo.pilipala.feature.live.LiveDefaultQn
 import com.gpo.pilipala.feature.live.LiveQnNames
 import com.gpo.pilipala.feature.player.DanmakuBlockLevel
@@ -90,6 +96,7 @@ import com.gpo.pilipala.ui.components.friendlyMessage
 import com.gpo.pilipala.ui.components.rememberToast
 import com.gpo.pilipala.ui.components.seam.SeamTopPreference
 import com.gpo.pilipala.ui.components.seam.currentSeamTopStyle
+import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.pilipala.ui.theme.MorphShape
 import com.gpo.pilipala.ui.theme.ThemeSettings
 import com.gpo.pilipala.ui.theme.YoinMotion
@@ -659,6 +666,10 @@ private fun ColumnScope.DanmakuBody() {
 @Composable
 private fun ColumnScope.RecommendBody() {
     val source by AppSettings.rcmdSource.state.collectAsState()
+    val webDisplayCount by RcmdWebDisplayCount.state.collectAsState()
+    val blockedTitleRaw by RcmdTitleBlockRules.state.collectAsState()
+    val blockedTitleRules = remember(blockedTitleRaw) { RcmdTitleRules.parse(blockedTitleRaw) }
+    var titleSheetOpen by remember { mutableStateOf(false) }
     val minDuration by RcmdMinDuration.state.collectAsState()
     val minLikeRatio by RcmdMinLikeRatio.state.collectAsState()
     val exemptFollowed by RcmdExemptFollowed.state.collectAsState()
@@ -678,6 +689,17 @@ private fun ColumnScope.RecommendBody() {
                 selected = source,
                 onSelect = { AppSettings.set(AppSettings.rcmdSource, it) },
             )
+        }
+        if (source == "web") {
+            item {
+                SettingsToggleItem(
+                    title = "单次推荐数量",
+                    icon = YoinSymbols.Playlist,
+                    choices = SettingsChoices.rcmdWebDisplayCount,
+                    selected = webDisplayCount,
+                    onSelect = { AppSettings.set(RcmdWebDisplayCount, it) },
+                )
+            }
         }
         if (source == "app" && user != null) {
             item {
@@ -709,6 +731,52 @@ private fun ColumnScope.RecommendBody() {
         }
     }
     SettingsGroup("过滤") {
+        item(key = "title_block_rules") {
+            Column(Modifier.fillMaxWidth()) {
+                SettingsItem(
+                    title = "标题屏蔽",
+                    icon = YoinSymbols.Block,
+                    onClick = { titleSheetOpen = true },
+                    trailing = {
+                        ValueLabel(if (blockedTitleRules.isNotEmpty()) "${blockedTitleRules.size} 条" else "无")
+                        Icon(YoinSymbols.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    },
+                )
+                AnimatedVisibility(
+                    visible = blockedTitleRules.isNotEmpty(),
+                    enter = expandVertically(YoinMotion.defaultSpatialSpec(), expandFrom = Alignment.Top) +
+                        YoinMotion.fadeIn(YoinMotionRole.Standard),
+                    exit = shrinkVertically(YoinMotion.defaultSpatialSpec(), shrinkTowards = Alignment.Top) +
+                        YoinMotion.fadeOut(YoinMotionRole.Standard),
+                ) {
+                    val scheme = MaterialTheme.colorScheme
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                        contentPadding = PaddingValues(start = SettingsRowTextInset, end = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(blockedTitleRules, key = { it }) { rule ->
+                            val isRegex = RcmdTitleRules.isRegex(rule)
+                            val label = RcmdTitleRules.display(rule)
+                            Surface(
+                                onClick = { titleSheetOpen = true },
+                                shape = ContinuousRoundedCornerShape(10.dp),
+                                color = if (isRegex) scheme.tertiaryContainer else scheme.surfaceContainerHigh,
+                                contentColor = if (isRegex) scheme.onTertiaryContainer else scheme.onSurfaceVariant,
+                            ) {
+                                Text(
+                                    if (isRegex) "/$label/" else label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         item {
             SettingsChoiceItem(
                 title = "视频时长",
@@ -737,6 +805,9 @@ private fun ColumnScope.RecommendBody() {
                 icon = YoinSymbols.PersonCheck,
             )
         }
+    }
+    if (titleSheetOpen) {
+        RcmdTitleBlockSheet(onDismiss = { titleSheetOpen = false })
     }
 }
 

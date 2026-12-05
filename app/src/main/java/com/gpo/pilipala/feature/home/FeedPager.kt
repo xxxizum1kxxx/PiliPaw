@@ -256,6 +256,11 @@ internal class FeedPager<T>(
             items = kept
         }
     }
+
+    /** Replaces current items in place (used once cold-start layout metrics pair the initial Web pool). */
+    internal fun replaceItems(newItems: List<T>) {
+        items = newItems
+    }
 }
 
 /**

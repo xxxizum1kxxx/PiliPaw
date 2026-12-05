@@ -100,6 +100,8 @@ internal object SettingsChoices {
         Choice("app", "App 端"),
     )
 
+    val rcmdWebDisplayCount = listOf(8, 10, 12, 16).map { Choice(it, "$it 个") }
+
     val rcmdMinDuration = listOf(0, 30, 60, 90, 120).map { Choice(it, if (it == 0) "不过滤" else "$it 秒") }
 
     val rcmdMinLikeRatio = listOf(0, 1, 2, 3, 4).map { Choice(it, if (it == 0) "不过滤" else "$it%") }
