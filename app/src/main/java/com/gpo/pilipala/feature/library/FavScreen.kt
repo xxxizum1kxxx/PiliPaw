@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,10 +76,12 @@ import com.gpo.pilipala.ui.components.LocalBottomBarInset
 import com.gpo.pilipala.ui.components.MainTabHeader
 import com.gpo.pilipala.ui.components.Page
 import com.gpo.pilipala.ui.components.Pager
+import com.gpo.pilipala.ui.components.PiliFab
 import com.gpo.pilipala.ui.components.RefreshBox
 import com.gpo.pilipala.ui.components.SheetInsets
 import com.gpo.pilipala.ui.components.bleedHorizontal
 import com.gpo.pilipala.ui.components.friendlyMessage
+import com.gpo.pilipala.ui.components.mainTabFabPadding
 import com.gpo.pilipala.ui.components.mainTabHorizontalMargin
 import com.gpo.pilipala.ui.components.rememberSheetProperties
 import com.gpo.pilipala.ui.components.rememberToast
@@ -197,11 +198,10 @@ fun FavScreen(route: Route.Fav, asTab: Boolean = false) {
             title = if (vm.isOwner) "我的收藏" else "收藏",
             floatingActionButton = {
                 if (vm.isOwner && BiliClient.isLoggedIn) {
-                    ExtendedFloatingActionButton(
+                    PiliFab(
+                        icon = YoinSymbols.Add,
+                        contentDescription = "新建收藏夹",
                         onClick = { editor = FolderEditorState(null) },
-                        expanded = !gridState.isScrollInProgress,
-                        icon = { Icon(YoinSymbols.Add, null) },
-                        text = { Text("新建") },
                     )
                 }
             },
@@ -524,14 +524,13 @@ private fun FavTabBody(
         }
 
         if (vm.isOwner && loggedIn) {
-            ExtendedFloatingActionButton(
+            PiliFab(
+                icon = YoinSymbols.Add,
+                contentDescription = "新建收藏夹",
+                onClick = onCreateFolder,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = margin, bottom = bottom + 12.dp),
-                onClick = onCreateFolder,
-                expanded = !gridState.isScrollInProgress,
-                icon = { Icon(YoinSymbols.Add, null) },
-                text = { Text("新建") },
+                    .mainTabFabPadding(margin),
             )
         }
     }

@@ -44,15 +44,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
-import androidx.compose.material3.animateFloatingActionButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,24 +57,18 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -96,7 +87,6 @@ import com.gpo.pilipala.core.net.BiliClient
 import com.gpo.pilipala.feature.reply.requireLogin
 import com.gpo.pilipala.navigation.LocalNavigator
 import com.gpo.pilipala.navigation.Route
-import com.gpo.pilipala.navigation.transition.pageSharedSource
 import com.gpo.pilipala.ui.components.Avatar
 import com.gpo.pilipala.ui.components.EmptyState
 import com.gpo.pilipala.ui.components.ErrorState
@@ -107,18 +97,18 @@ import com.gpo.pilipala.ui.components.LocalBottomBarInset
 import com.gpo.pilipala.ui.components.MainTabHeader
 import com.gpo.pilipala.ui.components.NetImage
 import com.gpo.pilipala.ui.components.Pager
+import com.gpo.pilipala.ui.components.PiliFab
 import com.gpo.pilipala.ui.components.RefreshBox
+import com.gpo.pilipala.ui.components.rememberFabScrollVisibility
 import com.gpo.pilipala.ui.components.rememberToast
-import com.gpo.pilipala.ui.components.WidthClass
 import com.gpo.pilipala.ui.components.bleedHorizontal
+import com.gpo.pilipala.ui.components.mainTabFabPadding
 import com.gpo.pilipala.ui.components.mainTabHorizontalMargin
 import com.gpo.pilipala.ui.components.seam.seamText
 import com.gpo.pilipala.ui.components.seam.seamViewport
-import com.gpo.pilipala.ui.components.widthClass
 import com.gpo.pilipala.ui.theme.MorphShape
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
-import kotlin.math.sign
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -214,79 +204,32 @@ internal class DynamicsViewModel : ViewModel() {
 fun DynamicsScreen() {
     val user by Account.user.collectAsState()
     val loggedIn = user != null && BiliClient.isLoggedIn
+    val nav = LocalNavigator.current
+    val toast = rememberToast()
     // The compose FAB leaves while the feed scrolls down and comes back on any scroll up.
-    var fabVisible by rememberSaveable { mutableStateOf(true) }
-    val threshold = with(LocalDensity.current) { FabScrollThreshold.toPx() }
-    val fabScroll = remember(threshold) { FabScrollConnection(threshold) { fabVisible = it } }
+    val fabScroll = rememberFabScrollVisibility()
     // The guest page doesn't scroll: a FAB hidden by the signed-in feed comes back with it.
-    LaunchedEffect(loggedIn) { fabVisible = true }
-    Box(Modifier.fillMaxSize().nestedScroll(fabScroll)) {
+    LaunchedEffect(loggedIn) { fabScroll.show() }
+    Box(Modifier.fillMaxSize().nestedScroll(fabScroll.connection)) {
         if (!loggedIn) {
             GuestState()
         } else {
             val vm: DynamicsViewModel = viewModel(key = "dynamics_main") { DynamicsViewModel() }
             LaunchedEffect(user?.mid) { vm.onAccount(user?.mid ?: 0L) }
-            DynamicsFeed(vm, onPostLanded = { fabVisible = true })
+            DynamicsFeed(vm, onPostLanded = fabScroll::show)
         }
-        ComposeFab(visible = fabVisible, modifier = Modifier.align(Alignment.BottomEnd))
-    }
-}
-
-private val FabScrollThreshold = 24.dp
-
-/** Hides the FAB once a drag/fling has moved [threshold] px down the feed, shows it after as much up. */
-private class FabScrollConnection(
-    private val threshold: Float,
-    private val onVisible: (Boolean) -> Unit,
-) : NestedScrollConnection {
-    private var travel = 0f
-
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        val dy = available.y
-        if (dy == 0f) return Offset.Zero
-        if (travel != 0f && sign(travel) != sign(dy)) travel = 0f
-        travel += dy
-        if (travel <= -threshold) onVisible(false) else if (travel >= threshold) onVisible(true)
-        return Offset.Zero
-    }
-}
-
-/**
- * 发动态: a medium FAB at the bottom end, above the floating bar. Its push grows
- * the composer out of it (container transform); guests go through the login gate.
- */
-@Composable
-private fun ComposeFab(visible: Boolean, modifier: Modifier = Modifier) {
-    val nav = LocalNavigator.current
-    val toast = rememberToast()
-    val haptics = LocalHapticFeedback.current
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val end = if (widthClass() == WidthClass.Compact) 16.dp else 24.dp
-    val container = MaterialTheme.colorScheme.primaryContainer
-    val shape = FloatingActionButtonDefaults.mediumShape
-    MediumFloatingActionButton(
-        onClick = {
-            if (!visible) return@MediumFloatingActionButton
-            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-            if (requireLogin(nav, toast)) nav.push(Route.DynamicCompose)
-        },
-        modifier = modifier
-            .padding(end = end, bottom = LocalBottomBarInset.current + navBottom + 12.dp)
-            .animateFloatingActionButton(
-                visible = visible,
-                alignment = Alignment.BottomEnd,
-                scaleAnimationSpec = YoinMotion.fastSpatialSpec(),
-                alphaAnimationSpec = YoinMotion.fastEffectsSpec(),
-            )
-            // Hidden, it is out of the accessibility tree too (no focusable dead button).
-            .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
-            // The page grows out of the FAB's colour block, not its blown-up glyph.
-            .pageSharedSource(Route.DynamicCompose, solidColor = container, shape = shape),
-        shape = shape,
-        containerColor = container,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-    ) {
-        Icon(YoinSymbols.Edit, contentDescription = "发动态", modifier = Modifier.size(FloatingActionButtonDefaults.MediumIconSize))
+        PiliFab(
+            icon = YoinSymbols.Edit,
+            contentDescription = "发动态",
+            visible = fabScroll.visible,
+            sharedRoute = Route.DynamicCompose,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .mainTabFabPadding(),
+            onClick = {
+                if (requireLogin(nav, toast)) nav.push(Route.DynamicCompose)
+            },
+        )
     }
 }
 
