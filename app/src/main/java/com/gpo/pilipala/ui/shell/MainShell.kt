@@ -173,6 +173,7 @@ fun MainShell() {
     val rail = com.gpo.pilipala.ui.components.useSideRail()
     val headerVm: com.gpo.pilipala.feature.home.HomeHeaderViewModel =
         androidx.lifecycle.viewmodel.compose.viewModel(key = "home_header") { com.gpo.pilipala.feature.home.HomeHeaderViewModel() }
+    val searchHint = headerVm.searchHint
     val user by com.gpo.pilipala.core.account.Account.user.collectAsState()
     val nav = com.gpo.pilipala.navigation.LocalNavigator.current
     val onSelect: (Int) -> Unit = { i ->
@@ -193,7 +194,7 @@ fun MainShell() {
             hasLongPress = hasLongPress,
             badge = badge,
             onLongPress = onLongPress,
-            searchHint = headerVm.searchHint,
+            searchHint = searchHint,
             onMessages = { nav.push(if (user != null) Route.Messages else Route.Login) },
         )
     }

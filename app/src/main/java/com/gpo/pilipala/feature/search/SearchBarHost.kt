@@ -85,6 +85,11 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
@@ -402,6 +407,9 @@ private fun SearchInputField(
     val enter = YoinMotion.defaultEffectsSpec<Float>()
     val exit = YoinMotion.fastEffectsSpec<Float>()
     val scaleEnter = YoinMotion.fastSpatialSpec<Float>()
+    val clearState = remember { MutableTransitionState(false) }
+    clearState.targetState = open && state.input.text.isNotEmpty()
+    val showTrailing = clearState.currentState || clearState.targetState
     // Squeezed into a round button: only the placeholder fades out (leadingIcon is already centered at 28dp).
     val squeeze = { if (open) 0f else compact().coerceIn(0f, 1f) }
     // Full width up to a reading width, centred: the expanded field on a tablet lines up with the content.
@@ -422,7 +430,7 @@ private fun SearchInputField(
                     modifier = Modifier.graphicsLayer { alpha = (1f - squeeze() * 2.2f).coerceIn(0f, 1f) },
                     label = "searchHint",
                 ) { text ->
-                    Text(text, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    SearchPlaceholderText(text)
                 }
             },
             leadingIcon = {
@@ -447,20 +455,73 @@ private fun SearchInputField(
                     }
                 }
             },
-            trailingIcon = {
-                AnimatedVisibility(
-                    visible = open && state.input.text.isNotEmpty(),
-                    enter = fadeIn(enter) + scaleIn(scaleEnter, initialScale = 0.6f),
-                    exit = fadeOut(exit) + scaleOut(scaleEnter, targetScale = 0.6f),
-                ) {
-                    IconButton(onClick = { state.input.clearText() }, shapes = IconButtonDefaults.shapes()) {
-                        Icon(YoinSymbols.Close, contentDescription = "清除", tint = scheme.onSurfaceVariant)
+            trailingIcon = if (showTrailing) {
+                {
+                    AnimatedVisibility(
+                        visibleState = clearState,
+                        enter = fadeIn(enter) + scaleIn(scaleEnter, initialScale = 0.6f),
+                        exit = fadeOut(exit) + scaleOut(scaleEnter, targetScale = 0.6f),
+                    ) {
+                        IconButton(onClick = { state.input.clearText() }, shapes = IconButtonDefaults.shapes()) {
+                            Icon(YoinSymbols.Close, contentDescription = "清除", tint = scheme.onSurfaceVariant)
+                        }
                     }
                 }
+            } else {
+                null
             },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         )
     }
+}
+
+private val PlaceholderFadeWidth = 24.dp
+private val PlaceholderOpticalEndPadding = 2.dp
+
+internal fun placeholderFadeBounds(widthPx: Float, fadeWidthPx: Float, rtl: Boolean): Pair<Float, Float>? {
+    if (widthPx <= 1f || fadeWidthPx <= 0f) return null
+    val span = minOf(fadeWidthPx, widthPx)
+    return if (rtl) 0f to span else (widthPx - span) to widthPx
+}
+
+@Composable
+private fun SearchPlaceholderText(text: String) {
+    var hasOverflow by remember(text) { mutableStateOf(false) }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyLarge,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { hasOverflow = it.hasVisualOverflow },
+        modifier = Modifier
+            .padding(end = PlaceholderOpticalEndPadding)
+            .then(
+                if (hasOverflow) {
+                    Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithCache {
+                            val rtl = layoutDirection == LayoutDirection.Rtl
+                            val bounds = placeholderFadeBounds(size.width, PlaceholderFadeWidth.toPx(), rtl)
+                            val mask = bounds?.let { (startX, endX) ->
+                                Brush.horizontalGradient(
+                                    colors = if (rtl) listOf(Color.Transparent, Color.Black) else listOf(Color.Black, Color.Transparent),
+                                    startX = startX,
+                                    endX = endX,
+                                )
+                            }
+                            onDrawWithContent {
+                                drawContent()
+                                if (mask != null) {
+                                    drawRect(brush = mask, blendMode = BlendMode.DstIn)
+                                }
+                            }
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+    )
 }
 
 /** The expanded search under its field: the panel, then the fixed bottom row. */

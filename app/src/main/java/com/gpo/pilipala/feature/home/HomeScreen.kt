@@ -255,7 +255,7 @@ fun HomeScreen() {
             when {
                 feedId != null -> CustomFeedTab(feedId, feedStates.getOrPut(tab.key) { LazyGridState() }, reselect, behavior)
                 tab.key == "live" -> LiveTab(liveState, reselect, behavior)
-                tab.key == "rcmd" -> RcmdTab(rcmdState, reselect, behavior)
+                tab.key == "rcmd" -> RcmdTab(rcmdState, reselect, behavior, onUserRefresh = headerVm::onRcmdRefreshed)
                 tab.key == "hot" -> HotTab(hotState, reselect, behavior)
                 else -> BangumiTab(bangumiState, reselect, behavior)
             }

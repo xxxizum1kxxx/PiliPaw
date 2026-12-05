@@ -124,7 +124,12 @@ private val PageMargin = 16.dp
 // ── 推荐 ────────────────────────────────────────────────────────────────────
 
 @Composable
-internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior: TopAppBarScrollBehavior) {
+internal fun RcmdTab(
+    state: LazyGridState,
+    reselect: Flow<Unit>,
+    headerBehavior: TopAppBarScrollBehavior,
+    onUserRefresh: () -> Unit = {},
+) {
     val vm: RcmdViewModel = viewModel(key = "home_rcmd") { RcmdViewModel() }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -193,7 +198,7 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
                 key = key,
                 modifier = previewModifier,
                 horizontalSpacing = hSpacing,
-                onRefresh = { vm.refreshUser(columns) },
+                onRefresh = { vm.refreshUser(columns, onUserRefresh) },
                 reselect = reselect,
                 headerBehavior = headerBehavior,
                 anchorKey = vm.feed.lastSeenAnchorKey,
@@ -216,7 +221,7 @@ internal fun RcmdTab(state: LazyGridState, reselect: Flow<Unit>, headerBehavior:
                             if (state.firstVisibleItemIndex > 12) state.scrollToItem(12)
                             state.animateScrollToItem(0)
                         }
-                        vm.refreshUser(columns)
+                        vm.refreshUser(columns, onUserRefresh)
                     }
                 },
             ) { index, item ->

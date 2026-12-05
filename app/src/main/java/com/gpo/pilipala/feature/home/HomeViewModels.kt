@@ -15,6 +15,7 @@ import com.gpo.pilipala.ui.components.Page
 import com.gpo.pilipala.ui.components.VideoItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -32,15 +33,55 @@ internal fun VideoItem.feedKey(): Any = when {
     else -> "$title|$cover"
 }
 
+internal const val RcmdRefreshesPerHintSync = 3
+
+internal class SearchHintSyncCounter(private val threshold: Int = RcmdRefreshesPerHintSync) {
+    var count: Int = 0
+        private set
+
+    fun onRcmdRefreshed(currentHintBlank: Boolean = false): Boolean {
+        if (currentHintBlank) {
+            count = 0
+            return true
+        }
+        count++
+        if (count >= threshold) {
+            count = 0
+            return true
+        }
+        return false
+    }
+}
+
 /** Header: default search word. */
 internal class HomeHeaderViewModel : ViewModel() {
     var searchHint by mutableStateOf("")
         private set
 
+    private val syncCounter = SearchHintSyncCounter()
+    private var hintJob: Job? = null
+
     init {
-        viewModelScope.launch {
-            BiliClient.ensureBuvid()
-            searchHint = runCatching { HomeApi.searchDefault() }.getOrDefault("")
+        refreshSearchHint()
+    }
+
+    fun onRcmdRefreshed() {
+        if (syncCounter.onRcmdRefreshed(currentHintBlank = searchHint.isBlank() && hintJob?.isActive != true)) {
+            refreshSearchHint()
+        }
+    }
+
+    fun refreshSearchHint() {
+        if (hintJob?.isActive == true) return
+        hintJob = viewModelScope.launch {
+            val next = runCatching {
+                BiliClient.ensureBuvid()
+                HomeApi.searchDefault()
+            }.onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (!next.isNullOrBlank()) {
+                searchHint = next
+            }
         }
     }
 }
@@ -137,7 +178,8 @@ internal class RcmdViewModel : ViewModel() {
         }
     }
 
-    fun refreshUser(columns: Int = 1) {
+    fun refreshUser(columns: Int = 1, onUserRefresh: (() -> Unit)? = null) {
+        val shouldCount = !feed.initialLoading && !feed.refreshing && feed.items.isNotEmpty()
         val align = if (AppSettings.rcmdSource.value == "web") 1 else columns
         feed.refresh(
             prepend = RcmdKeepOnRefresh.value,
@@ -148,6 +190,7 @@ internal class RcmdViewModel : ViewModel() {
                 followedKeys.retainAll(kept)
             },
         )
+        if (shouldCount) onUserRefresh?.invoke()
     }
 
     fun appRef(item: VideoItem): AppFeedRef? = appRefs[item.feedKey()]
