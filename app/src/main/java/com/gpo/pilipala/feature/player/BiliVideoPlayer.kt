@@ -22,6 +22,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -240,6 +241,16 @@ fun BiliVideoPlayer(
     danmakuOverlay = null,
 )
 
+@Stable
+internal class PlayerLiveOverlayScope(
+    val fullscreen: Boolean,
+    val locked: Boolean,
+    val turned: Boolean,
+    val topBand: Dp,
+    val bottomBand: Dp,
+    val reveal: () -> Float,
+)
+
 @Composable
 internal fun BiliLivePlayer(
     target: PlayTarget?,
@@ -249,6 +260,7 @@ internal fun BiliLivePlayer(
     onBack: () -> Unit,
     danmakuOverlay: @Composable (big: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    liveOverlay: (@Composable BoxScope.(PlayerLiveOverlayScope) -> Unit)? = null,
 ) = BiliVideoPlayerImpl(
     target = target,
     state = state,
@@ -260,6 +272,7 @@ internal fun BiliLivePlayer(
     chrome = PlayerChrome.Full,
     onDoubleTap = null,
     danmakuOverlay = danmakuOverlay,
+    liveOverlay = liveOverlay,
 )
 
 @Composable
@@ -274,6 +287,7 @@ private fun BiliVideoPlayerImpl(
     chrome: PlayerChrome = PlayerChrome.Full,
     onDoubleTap: ((Offset) -> Unit)? = null,
     danmakuOverlay: (@Composable (big: Boolean) -> Unit)? = null,
+    liveOverlay: (@Composable BoxScope.(PlayerLiveOverlayScope) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val ctrl: PiliPlayerController = (state as? PiliPlayerController) ?: run {
@@ -1119,6 +1133,19 @@ private fun BiliVideoPlayerImpl(
                             CentreButton(ctrl = ctrl, ui = ui, shown = false, big = fullscreen, onPlay = actions.onPlay, modifier = Modifier.align(Alignment.Center))
                         }
                         if (!inPip) GestureFeedbackLayer(ctrl, ui.feedback, big = fullscreen)
+                        if (liveOverlay != null && !inPip && !pipEntering && !lyricsShown && phase !is PlayerPhase.Offline) {
+                            val overlayScope = remember(fullscreen, ui.locked, turned, topBand, bottomBand, reveal) {
+                                PlayerLiveOverlayScope(
+                                    fullscreen = fullscreen,
+                                    locked = ui.locked,
+                                    turned = turned,
+                                    topBand = topBand,
+                                    bottomBand = bottomBand,
+                                    reveal = reveal,
+                                )
+                            }
+                            liveOverlay(overlayScope)
+                        }
 
                         val error = phase as? PlayerPhase.Error
                         AnimatedVisibility(

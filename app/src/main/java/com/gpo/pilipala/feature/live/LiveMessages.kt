@@ -2,6 +2,7 @@ package com.gpo.pilipala.feature.live
 
 import android.util.Base64
 import com.gpo.pilipala.core.net.BiliJson
+import com.gpo.pilipala.core.net.arr
 import com.gpo.pilipala.core.net.asArr
 import com.gpo.pilipala.core.net.asBool
 import com.gpo.pilipala.core.net.asInt
@@ -66,9 +67,53 @@ internal object LiveMessages {
         )
     }
 
-    fun superChat(d: JsonObject): LiveChat {
+    fun superChatItem(d: JsonObject, fallbackNowSec: Long = System.currentTimeMillis() / 1000L): SuperChatItem? {
+        val id = d.long("id")
+        if (id <= 0L) return null
         val user = d.obj("user_info")
         val m = d.obj("medal_info")
+        val price = d.int("price")
+        val durationRaw = d.int("time")
+        val startRaw = d.long("start_time")
+        val endRaw = d.long("end_time")
+        val start = if (startRaw > 0L) startRaw else fallbackNowSec
+        val spanFromBounds = if (endRaw > start) (endRaw - start).toInt() else 0
+        val duration = when {
+            durationRaw > 0 -> durationRaw
+            spanFromBounds > 0 -> spanFromBounds
+            else -> defaultSuperChatDurationSec(price)
+        }
+        val end = if (endRaw > 0L) endRaw else start + duration
+        val medalName = m?.str("medal_name").orEmpty()
+        val medalLevel = m?.int("medal_level").takeIf { (it ?: 0) > 0 } ?: m?.int("level") ?: 0
+        val medal = if (medalName.isNotEmpty() && medalLevel > 0) {
+            LiveMedal(medalName, medalLevel, m?.int("guard_level") ?: 0, m?.int("is_lighted", 1) == 1)
+        } else {
+            null
+        }
+        return SuperChatItem(
+            id = id,
+            uid = d.long("uid"),
+            name = user.str("uname"),
+            face = user.str("face"),
+            price = price,
+            message = d.str("message"),
+            messageTrans = d.str("message_trans").ifEmpty { d.str("message_jpn") },
+            startTimeSec = start,
+            endTimeSec = end,
+            durationSec = duration,
+            medal = medal,
+            guardLevel = user.int("guard_level"),
+            emots = emots(objOrString(d["emots"])),
+        )
+    }
+
+    fun superChat(d: JsonObject): LiveChat {
+        superChatItem(d)?.let { return it.toLiveChat() }
+        val user = d.obj("user_info")
+        val m = d.obj("medal_info")
+        val medalName = m?.str("medal_name").orEmpty()
+        val medalLevel = m?.int("medal_level").takeIf { (it ?: 0) > 0 } ?: m?.int("level") ?: 0
         return LiveChat(
             key = "sc${d.long("id")}",
             uid = d.long("uid"),
@@ -77,12 +122,20 @@ internal object LiveMessages {
             face = user.str("face"),
             kind = LiveChatKind.SuperChat,
             price = d.str("price"),
-            medal = m?.str("medal_name")?.takeIf { it.isNotEmpty() }?.let {
-                LiveMedal(it, m.int("medal_level"), m.int("guard_level"), m.int("is_lighted", 1) == 1)
+            medal = if (medalName.isNotEmpty() && medalLevel > 0) {
+                LiveMedal(medalName, medalLevel, m?.int("guard_level") ?: 0, m?.int("is_lighted", 1) == 1)
+            } else {
+                null
             },
             guardLevel = user.int("guard_level"),
+            scId = d.long("id"),
+            priceAmount = d.int("price"),
+            messageTrans = d.str("message_trans").ifEmpty { d.str("message_jpn") },
         )
     }
+
+    fun superChatDeleteIds(d: JsonObject): List<Long> =
+        d.arr("ids").mapNotNull { it.asLong().takeIf { id -> id > 0L } }
 
     /** JSON SEND_GIFT (logged-in sockets still get these). */
     fun gift(d: JsonObject, n: Long): LiveChat {
@@ -238,6 +291,43 @@ internal object LiveMessages {
         if (name.isEmpty()) return null
         return LiveMedal(name, a[0].asInt(), a.getOrNull(10).asInt(), a.getOrNull(11)?.asInt(1) != 0)
     }
+}
+
+/** Immediately drops finished SuperChats whose end time has elapsed. */
+internal fun pruneExpiredSuperChats(list: MutableList<SuperChatItem>, nowSec: Long): Boolean {
+    var removed = false
+    val iter = list.iterator()
+    while (iter.hasNext()) {
+        if (iter.next().endTimeSec <= nowSec) {
+            iter.remove()
+            removed = true
+        }
+    }
+    return removed
+}
+
+/** Inserts or updates an active SuperChat by ID (e.g., merging a late `_JPN` translation). */
+internal fun upsertActiveSuperChat(list: MutableList<SuperChatItem>, item: SuperChatItem, nowSec: Long): Boolean {
+    pruneExpiredSuperChats(list, nowSec)
+    if (item.endTimeSec <= nowSec) return false
+    val idx = list.indexOfFirst { it.id == item.id }
+    if (idx >= 0) {
+        val prev = list[idx]
+        list[idx] = prev.copy(
+            name = item.name.ifEmpty { prev.name },
+            face = item.face.ifEmpty { prev.face },
+            message = item.message.ifEmpty { prev.message },
+            messageTrans = item.messageTrans.ifEmpty { prev.messageTrans },
+            endTimeSec = maxOf(prev.endTimeSec, item.endTimeSec),
+            durationSec = maxOf(prev.durationSec, item.durationSec),
+            medal = item.medal ?: prev.medal,
+            guardLevel = if (item.guardLevel > 0) item.guardLevel else prev.guardLevel,
+            emots = item.emots.ifEmpty { prev.emots },
+        )
+        return true
+    }
+    list += item
+    return true
 }
 
 /** Just enough protobuf: varints and length-delimited fields, first value wins. */

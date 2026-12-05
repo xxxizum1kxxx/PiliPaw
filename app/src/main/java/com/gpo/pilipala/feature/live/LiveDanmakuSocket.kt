@@ -35,6 +35,8 @@ internal class LiveDanmakuSocket(
     private val onTip: (String) -> Unit,
     private val onWatched: (String) -> Unit,
     private val onState: (connected: Boolean) -> Unit,
+    private val onSuperChat: (SuperChatItem) -> Unit = {},
+    private val onSuperChatDelete: (List<Long>) -> Unit = {},
 ) {
     private var ws: WebSocket? = null
     private var heartbeat: Job? = null
@@ -126,7 +128,18 @@ internal class LiveDanmakuSocket(
         val n = seq.incrementAndGet()
         when (cmd) {
             "DANMU_MSG" -> LiveMessages.danmu(obj, n)?.let(out::add)
-            "SUPER_CHAT_MESSAGE" -> obj.obj("data")?.let { out += LiveMessages.superChat(it) }
+            "SUPER_CHAT_MESSAGE", "SUPER_CHAT_MESSAGE_JPN" -> obj.obj("data")?.let { d ->
+                val sc = LiveMessages.superChatItem(d)
+                if (sc != null) {
+                    onSuperChat(sc)
+                    out += sc.toLiveChat()
+                } else {
+                    out += LiveMessages.superChat(d)
+                }
+            }
+            "SUPER_CHAT_MESSAGE_DELETE" -> obj.obj("data")?.let(LiveMessages::superChatDeleteIds)
+                ?.takeIf { it.isNotEmpty() }
+                ?.let(onSuperChatDelete)
             "SEND_GIFT" -> obj.obj("data")?.let { out += LiveMessages.gift(it, n) }
             "SEND_GIFT_V2" -> obj.obj("data")?.str("pb")?.takeIf { it.isNotEmpty() }
                 ?.let { LiveMessages.giftPb(it, n) }?.let(out::add)

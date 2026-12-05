@@ -72,7 +72,62 @@ internal data class LiveChat(
     /** Gifts with the same combo merge into one row. */
     val comboKey: String = "",
     val guardLevel: Int = 0,
+    // SuperChat extras
+    val scId: Long = 0L,
+    val priceAmount: Int = 0,
+    val messageTrans: String = "",
 )
+
+/** Active SuperChat (醒目留言), kept only while its display window is still live. */
+@Immutable
+internal data class SuperChatItem(
+    val id: Long,
+    val uid: Long,
+    val name: String,
+    val face: String,
+    val price: Int,
+    val message: String,
+    val messageTrans: String = "",
+    val startTimeSec: Long,
+    val endTimeSec: Long,
+    val durationSec: Int,
+    val medal: LiveMedal? = null,
+    val guardLevel: Int = 0,
+    val emots: Map<String, LiveEmote> = emptyMap(),
+) {
+    val initial: String
+        get() = name.trim().firstOrNull()?.toString() ?: "匿"
+
+    fun remainingSeconds(nowSec: Long): Long = (endTimeSec - nowSec).coerceAtLeast(0L)
+
+    fun remainingFraction(nowSec: Long): Float =
+        if (durationSec <= 0) 0f else (remainingSeconds(nowSec).toFloat() / durationSec).coerceIn(0f, 1f)
+
+    fun toLiveChat(): LiveChat = LiveChat(
+        key = "sc$id",
+        uid = uid,
+        name = name,
+        text = message,
+        face = face,
+        kind = LiveChatKind.SuperChat,
+        emots = emots,
+        medal = medal,
+        price = price.toString(),
+        guardLevel = guardLevel,
+        scId = id,
+        priceAmount = price,
+        messageTrans = messageTrans,
+    )
+}
+
+internal fun defaultSuperChatDurationSec(price: Int): Int = when {
+    price >= 2000 -> 7200
+    price >= 1000 -> 3600
+    price >= 500 -> 1800
+    price >= 100 -> 300
+    price >= 50 -> 120
+    else -> 60
+}
 
 internal fun guardName(level: Int): String = when (level) {
     1 -> "总督"

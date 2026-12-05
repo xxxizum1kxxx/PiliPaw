@@ -3,6 +3,7 @@ package com.gpo.pilipala.feature.live
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -73,8 +74,16 @@ internal class LiveRoomViewModel(
         private set
     private var socket: LiveDanmakuSocket? = null
     private var pollJob: Job? = null
+    private var chatJob: Job? = null
     private var tipJob: Job? = null
+    private var scTickerJob: Job? = null
+    private var chatRoomId: Long = roomId
     private val seenHistory = HashSet<String>()
+
+    // ── SuperChat (active only) ───────────────────────────────────────────
+    val activeSuperChats = mutableStateListOf<SuperChatItem>()
+    var nowEpochSec by mutableLongStateOf(System.currentTimeMillis() / 1000L)
+        private set
 
     // ── Relation ──────────────────────────────────────────────────────────
     var following by mutableStateOf(false)
@@ -90,17 +99,17 @@ internal class LiveRoomViewModel(
 
     init {
         loadInfo()
-        startChat()
-        loadRoomEmotes()
+        startChat(chatRoomId)
+        loadRoomEmotes(chatRoomId)
     }
 
-    private fun loadRoomEmotes() {
+    private fun loadRoomEmotes(targetRoomId: Long = chatRoomId) {
         if (!BiliClient.isLoggedIn) return
         scope.launch {
             runCatching {
                 BiliClient.getData(
                     "${BiliHosts.LIVE}/xlive/web-ucenter/v2/emoticon/GetEmoticons",
-                    mapOf("platform" to "pc", "room_id" to roomId),
+                    mapOf("platform" to "pc", "room_id" to targetRoomId),
                 ).asObj
             }.onSuccess { roomEmotes = LiveMessages.roomEmotes(it) }
                 .onFailure { Log.w(TAG, "emoticons", it) }
@@ -115,8 +124,9 @@ internal class LiveRoomViewModel(
                 .onSuccess { room ->
                     info = room
                     playerState.artist = room.anchorName
+                    val realRoomId = room.roomId.takeIf { it > 0L } ?: roomId
                     val t = PlayTarget(
-                        roomId = roomId,
+                        roomId = realRoomId,
                         cid = 0,
                         title = room.title,
                         cover = room.cover.ifEmpty { room.background },
@@ -124,9 +134,15 @@ internal class LiveRoomViewModel(
                     )
                     playTarget = t
                     playerState.load(t)
+                    if (realRoomId != chatRoomId) {
+                        chatRoomId = realRoomId
+                        startChat(realRoomId)
+                        loadRoomEmotes(realRoomId)
+                    }
+                    loadSuperChats(realRoomId)
                     if (BiliClient.isLoggedIn && room.uid > 0) {
                         loadRelation(room.uid)
-                        roomEntry()
+                        roomEntry(realRoomId)
                     }
                 }
                 .onFailure { infoError = it.friendlyMessage() }
@@ -245,52 +261,58 @@ internal class LiveRoomViewModel(
 
     // ── Chat ──────────────────────────────────────────────────────────────
 
-    private fun startChat() {
-        scope.launch {
-            loadHistory()
+    private fun startChat(targetRoomId: Long = chatRoomId) {
+        chatJob?.cancel()
+        pollJob?.cancel()
+        socket?.close()
+        socket = null
+        chatJob = scope.launch {
+            loadHistory(targetRoomId)
             val conf = runCatching {
                 BiliClient.getData(
                     "${BiliHosts.LIVE}/xlive/web-room/v1/index/getDanmuInfo",
-                    mapOf("id" to roomId, "type" to 0),
+                    mapOf("id" to targetRoomId, "type" to 0),
                     wbi = true,
                 ).asObj
             }.getOrNull()
             val host = conf?.arr("host_list")?.objects()?.firstOrNull()?.str("host").orEmpty()
             val token = conf?.str("token").orEmpty()
             if (token.isEmpty()) {
-                startPolling()
+                startPolling(targetRoomId)
                 return@launch
             }
             socket = LiveDanmakuSocket(
                 scope = scope,
-                roomId = roomId,
+                roomId = targetRoomId,
                 onChat = { list -> scope.launch { appendChats(list) } },
                 onTip = { t -> scope.launch { showTip(t) } },
                 onWatched = { w -> scope.launch { info = info?.copy(watchedText = w) } },
                 onState = { connected ->
                     scope.launch {
-                        if (connected) pollJob?.cancel() else startPolling()
+                        if (connected) pollJob?.cancel() else startPolling(targetRoomId)
                     }
                 },
+                onSuperChat = { sc -> scope.launch { handleSuperChat(sc) } },
+                onSuperChatDelete = { ids -> scope.launch { handleSuperChatDelete(ids) } },
             ).also { it.connect(host.ifEmpty { "broadcastlv.chat.bilibili.com" }, token) }
         }
     }
 
-    private fun startPolling() {
+    private fun startPolling(targetRoomId: Long = chatRoomId) {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (isActive) {
                 delay(4_000)
-                loadHistory()
+                loadHistory(targetRoomId)
             }
         }
     }
 
-    private suspend fun loadHistory() {
+    private suspend fun loadHistory(targetRoomId: Long = chatRoomId) {
         val data = runCatching {
             BiliClient.getData(
                 "${BiliHosts.LIVE}/xlive/web-room/v1/dM/gethistory",
-                mapOf("roomid" to roomId, "room_id" to roomId),
+                mapOf("roomid" to targetRoomId, "room_id" to targetRoomId),
             ).asObj
         }.getOrNull() ?: return
         val fresh = data.arr("room").objects().mapNotNull { o ->
@@ -301,11 +323,94 @@ internal class LiveRoomViewModel(
         if (fresh.isNotEmpty()) appendChats(fresh)
     }
 
+    private fun loadSuperChats(targetRoomId: Long) {
+        scope.launch {
+            val now = System.currentTimeMillis() / 1000L
+            nowEpochSec = now
+            val primary = runCatching {
+                BiliClient.getData(
+                    "${BiliHosts.LIVE}/av/v1/SuperChat/getMessageList",
+                    mapOf("room_id" to targetRoomId),
+                ).asObj?.arr("list")?.objects().orEmpty()
+            }.getOrElse {
+                Log.w(TAG, "superChat getMessageList", it)
+                emptyList()
+            }
+            val raw = if (primary.isNotEmpty()) {
+                primary
+            } else {
+                runCatching {
+                    BiliClient.getData(
+                        "${BiliHosts.LIVE}/xlive/web-room/v1/index/getInfoByRoom",
+                        mapOf("room_id" to targetRoomId),
+                        wbi = true,
+                    ).asObj?.obj("super_chat_info")?.arr("message_list")?.objects().orEmpty()
+                }.getOrElse {
+                    Log.w(TAG, "superChat getInfoByRoom", it)
+                    emptyList()
+                }
+            }
+            val items = raw.mapNotNull { LiveMessages.superChatItem(it, now) }
+                .filter { it.endTimeSec > now }
+                .sortedBy { it.startTimeSec }
+            if (items.isEmpty()) return@launch
+            val chatsToAppend = ArrayList<LiveChat>(items.size)
+            for (sc in items) {
+                if (upsertActiveSuperChat(activeSuperChats, sc, now)) {
+                    chatsToAppend += sc.toLiveChat()
+                }
+            }
+            if (chatsToAppend.isNotEmpty()) appendChats(chatsToAppend)
+            ensureScTicker()
+        }
+    }
+
+    private fun handleSuperChat(sc: SuperChatItem) {
+        val now = System.currentTimeMillis() / 1000L
+        nowEpochSec = now
+        upsertActiveSuperChat(activeSuperChats, sc, now)
+        ensureScTicker()
+    }
+
+    private fun handleSuperChatDelete(ids: List<Long>) {
+        val set = ids.toHashSet()
+        activeSuperChats.removeAll { it.id in set }
+        messages.removeAll { it.kind == LiveChatKind.SuperChat && it.scId in set }
+        if (activeSuperChats.isEmpty()) {
+            scTickerJob?.cancel()
+            scTickerJob = null
+        }
+    }
+
+    private fun ensureScTicker() {
+        if (activeSuperChats.isEmpty()) {
+            scTickerJob?.cancel()
+            scTickerJob = null
+            return
+        }
+        if (scTickerJob?.isActive == true) return
+        scTickerJob = scope.launch {
+            while (isActive && activeSuperChats.isNotEmpty()) {
+                delay(1_000)
+                val now = System.currentTimeMillis() / 1000L
+                nowEpochSec = now
+                pruneExpiredSuperChats(activeSuperChats, now)
+            }
+            scTickerJob = null
+        }
+    }
+
     private fun appendChats(list: List<LiveChat>) {
         val keys = messages.mapTo(HashSet()) { it.key }
         val fresh = ArrayList<LiveChat>(list.size)
         for (c in list) {
-            if (!keys.add(c.key)) continue
+            if (!keys.add(c.key)) {
+                if (c.kind == LiveChatKind.SuperChat && c.messageTrans.isNotEmpty()) {
+                    val existing = messages.indexOfFirst { it.key == c.key }
+                    if (existing >= 0) messages[existing] = messages[existing].copy(messageTrans = c.messageTrans)
+                }
+                continue
+            }
             if (c.kind == LiveChatKind.Gift && mergeGift(c, fresh)) continue
             fresh += c
         }
@@ -362,7 +467,7 @@ internal class LiveRoomViewModel(
                     "statistics" to """{"appId":100,"platform":5}""",
                     "fontsize" to 25,
                     "rnd" to System.currentTimeMillis() / 1000,
-                    "roomid" to roomId,
+                    "roomid" to chatRoomId,
                 ),
             )
             val code = res.int("code")
@@ -429,12 +534,12 @@ internal class LiveRoomViewModel(
         }
     }
 
-    private fun roomEntry() {
+    private fun roomEntry(targetRoomId: Long = chatRoomId) {
         scope.launch {
             runCatching {
                 BiliClient.postForm(
                     "${BiliHosts.LIVE}/xlive/web-room/v1/index/roomEntryAction",
-                    mapOf("room_id" to roomId, "platform" to "pc", "visit_id" to ""),
+                    mapOf("room_id" to targetRoomId, "platform" to "pc", "visit_id" to ""),
                 )
             }
         }
@@ -456,7 +561,9 @@ internal class LiveRoomViewModel(
 
     fun release() {
         socket?.close()
+        chatJob?.cancel()
         pollJob?.cancel()
+        scTickerJob?.cancel()
         playerState.dispose()
         scope.cancel()
     }

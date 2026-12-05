@@ -40,11 +40,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import coil3.compose.AsyncImage
 import com.gpo.pilipala.core.util.Images
-import com.gpo.pilipala.ui.components.Avatar
+import com.gpo.pilipala.navigation.LocalNavigator
+import com.gpo.pilipala.navigation.Route
+import com.gpo.pilipala.ui.components.centered
 import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import com.gpo.pilipala.ui.theme.YoinContainerShapes
+import com.gpo.pilipala.ui.theme.withTabularFigures
 import com.gpo.yoin.symbols.YoinSymbols
-import com.gpo.pilipala.ui.components.centered
 
 /** One row of the live chat: danmaku bubble, super chat card, gift or guard row. */
 @Composable
@@ -126,10 +128,12 @@ internal fun EmoteText(
     style: TextStyle,
     color: Color,
     modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
 ) {
     val segments = remember(text, emots, roomEmotes) { LiveMessages.segments(text, emots, roomEmotes) }
     if (segments.none { it.second != null }) {
-        Text(text, modifier, style = style, color = color)
+        Text(text, modifier, style = style, color = color, maxLines = maxLines, overflow = overflow)
         return
     }
     val inline = HashMap<String, InlineTextContent>()
@@ -154,7 +158,7 @@ internal fun EmoteText(
             }
         }
     }
-    Text(annotated, modifier, style = style, color = color, inlineContent = inline)
+    Text(annotated, modifier, style = style, color = color, inlineContent = inline, maxLines = maxLines, overflow = overflow)
 }
 
 /**
@@ -162,7 +166,7 @@ internal fun EmoteText(
  * On a row that is already a secondary block, [onSecondary] lifts the name block off it.
  */
 @Composable
-private fun MedalChip(m: LiveMedal, onSecondary: Boolean = false) {
+internal fun MedalChip(m: LiveMedal, onSecondary: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     val (container, content, levelBg, levelFg) = when {
         !m.lit -> listOf(cs.surfaceContainerHigh, cs.onSurfaceVariant, cs.outlineVariant, cs.onSurface)
@@ -197,20 +201,30 @@ private fun MedalChip(m: LiveMedal, onSecondary: Boolean = false) {
 
 @Composable
 private fun SuperChatCard(chat: LiveChat, roomEmotes: Map<String, LiveEmote>) {
-    val cs = MaterialTheme.colorScheme
+    val nav = LocalNavigator.current
+    val price = chat.priceAmount.takeIf { it > 0 } ?: chat.price.toIntOrNull() ?: 30
+    val palette = rememberSuperChatPalette(price)
+    val initial = chat.name.trim().firstOrNull()?.toString() ?: "匿"
     Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().clip(YoinContainerShapes.Card)) {
         Row(
-            Modifier.fillMaxWidth().background(cs.tertiary).padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().background(palette.headerBg).padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Avatar(chat.face, 28.dp)
+            SuperChatAvatar(
+                face = chat.face,
+                initial = initial,
+                size = 28.dp,
+                fallbackBg = palette.avatarBg,
+                fallbackFg = palette.avatarFg,
+                onClick = if (chat.uid > 0L) ({ nav.push(Route.Member(chat.uid, chat.face, chat.name)) }) else null,
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     chat.name.ifEmpty { "匿名" },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = cs.onTertiary,
+                    color = palette.headerFg,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -219,20 +233,31 @@ private fun SuperChatCard(chat: LiveChat, roomEmotes: Map<String, LiveEmote>) {
             if (chat.price.isNotEmpty()) {
                 Text(
                     "¥${chat.price}",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.withTabularFigures(),
                     fontWeight = FontWeight.Bold,
-                    color = cs.onTertiary,
+                    color = palette.headerFg,
                 )
             }
         }
-        EmoteText(
-            chat.text,
-            chat.emots,
-            roomEmotes,
-            MaterialTheme.typography.bodyMedium,
-            cs.onTertiaryContainer,
-            Modifier.fillMaxWidth().background(cs.tertiaryContainer).padding(horizontal = 12.dp, vertical = 10.dp),
-        )
+        Column(
+            Modifier.fillMaxWidth().background(palette.bodyBg).padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EmoteText(
+                chat.text,
+                chat.emots,
+                roomEmotes,
+                MaterialTheme.typography.bodyMedium,
+                palette.bodyFg,
+            )
+            if (chat.messageTrans.isNotEmpty()) {
+                Text(
+                    chat.messageTrans,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.bodyFg.copy(alpha = 0.78f),
+                )
+            }
+        }
     }
 }
 

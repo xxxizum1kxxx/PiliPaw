@@ -212,6 +212,9 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
                         modifier = Modifier.fillMaxSize(),
                     )
                 },
+                liveOverlay = { scope ->
+                    FullscreenSuperChatOverlay(vm = vm, scope = scope)
+                },
                 modifier = m,
             )
         }
@@ -257,6 +260,7 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
                             .clip(YoinContainerShapes.Panel)
                             .background(MaterialTheme.colorScheme.surfaceContainerLow),
                     ) {
+                        PinnedSuperChatSection(vm)
                         ChatList(vm, Modifier.weight(1f))
                         InputBar(vm, Modifier.windowInsetsPadding(WindowInsets.ime))
                     }
@@ -269,7 +273,7 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
                     Spacer(Modifier.fillMaxWidth().background(barBrush).windowInsetsTopHeight(WindowInsets.statusBars))
                     player(Modifier.fillMaxWidth().then(heroSlot))
                     AnchorBlock(vm, route)
-                    Box(
+                    Column(
                         Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -277,7 +281,8 @@ private fun LiveRoomContent(route: Route.LiveRoom, vm: LiveRoomViewModel) {
                             .clip(YoinContainerShapes.Panel)
                             .background(MaterialTheme.colorScheme.surfaceContainerLow),
                     ) {
-                        ChatList(vm, Modifier.fillMaxSize())
+                        PinnedSuperChatSection(vm)
+                        ChatList(vm, Modifier.weight(1f).fillMaxWidth())
                     }
                     InputBar(vm, Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)))
                 }
