@@ -130,4 +130,55 @@ class LiveSuperChatTest {
         assertEquals(3600, defaultSuperChatDurationSec(1000))
         assertEquals(7200, defaultSuperChatDurationSec(2000))
     }
+
+    @Test
+    fun ordersNewestSuperChatFirstRegardlessOfPrice() {
+        val pool = mutableListOf<SuperChatItem>()
+        val olderExpensive = SuperChatItem(
+            id = 1,
+            uid = 10,
+            name = "A",
+            face = "",
+            price = 1000,
+            message = "older 1000",
+            startTimeSec = 1000,
+            endTimeSec = 4600,
+            durationSec = 3600,
+        )
+        val newerCheap = SuperChatItem(
+            id = 2,
+            uid = 11,
+            name = "B",
+            face = "",
+            price = 30,
+            message = "newer 30",
+            startTimeSec = 1010,
+            endTimeSec = 1070,
+            durationSec = 60,
+        )
+        val middleMid = SuperChatItem(
+            id = 3,
+            uid = 12,
+            name = "C",
+            face = "",
+            price = 500,
+            message = "middle 500",
+            startTimeSec = 1005,
+            endTimeSec = 2805,
+            durationSec = 1800,
+        )
+        assertTrue(upsertActiveSuperChat(pool, olderExpensive, nowSec = 1020))
+        assertTrue(upsertActiveSuperChat(pool, newerCheap, nowSec = 1020))
+        assertTrue(upsertActiveSuperChat(pool, middleMid, nowSec = 1020))
+        assertEquals(listOf(2L, 3L, 1L), pool.map { it.id })
+
+        // Updating an older item with translation does not reorder it ahead of newer items.
+        assertTrue(upsertActiveSuperChat(pool, olderExpensive.copy(messageTrans = "译文"), nowSec = 1025))
+        assertEquals(listOf(2L, 3L, 1L), pool.map { it.id })
+        assertEquals("译文", pool.last().messageTrans)
+
+        // Newer ¥30 SC expires first because price only controls duration.
+        assertTrue(pruneExpiredSuperChats(pool, nowSec = 1070))
+        assertEquals(listOf(3L, 1L), pool.map { it.id })
+    }
 }

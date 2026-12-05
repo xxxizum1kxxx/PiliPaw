@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +96,7 @@ import com.gpo.yoin.symbols.YoinSymbols
 import dynamiccolor.ColorSpec
 import dynamiccolor.DynamicScheme
 import hct.Hct
+import kotlinx.coroutines.delay
 import scheme.SchemeExpressive
 
 /** Six standard Bilibili SC price tiers mapped to 0..5. */
@@ -261,6 +263,14 @@ private fun SuperChatCapsuleStrip(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val headId = items.firstOrNull()?.id
+    var lastHeadId by remember { mutableStateOf(headId) }
+    LaunchedEffect(headId) {
+        if (headId != null && lastHeadId != null && headId != lastHeadId && listState.firstVisibleItemIndex <= 1) {
+            listState.animateScrollToItem(0)
+        }
+        lastHeadId = headId
+    }
     val showTailFade by remember { derivedStateOf { listState.canScrollForward } }
     val tailAlpha by animateFloatAsState(
         targetValue = if (showTailFade) 1f else 0f,
@@ -719,10 +729,45 @@ internal fun BoxScope.FullscreenSuperChatOverlay(
     val actives = vm.activeSuperChats
     val visible = scope.fullscreen && !scope.locked && danmakuOn && actives.isNotEmpty()
     val haptic = LocalHapticFeedback.current
-    var selectedId by rememberSaveable(vm.roomId) { mutableStateOf<Long?>(null) }
+    var expandedId by rememberSaveable(vm.roomId) { mutableStateOf<Long?>(null) }
+    var autoPeekToken by remember { mutableIntStateOf(0) }
+    var lastSeenSeq by remember(vm.roomId) { mutableIntStateOf(vm.realtimeScSeq) }
 
-    val selectedSc = actives.firstOrNull { it.id == selectedId } ?: actives.firstOrNull()
+    // Entering fullscreen starts collapsed; leaving fullscreen resets any open card.
+    LaunchedEffect(scope.fullscreen) {
+        if (!scope.fullscreen) {
+            expandedId = null
+            autoPeekToken = 0
+        }
+    }
 
+    // Only brand-new live WebSocket SCs trigger the 5-second auto-peek.
+    LaunchedEffect(vm.realtimeScSeq, visible) {
+        if (vm.realtimeScSeq == lastSeenSeq) return@LaunchedEffect
+        lastSeenSeq = vm.realtimeScSeq
+        val incomingId = vm.latestRealtimeScId
+        if (visible && incomingId > 0L && actives.any { it.id == incomingId }) {
+            expandedId = incomingId
+            autoPeekToken++
+        }
+    }
+
+    LaunchedEffect(autoPeekToken) {
+        if (autoPeekToken == 0) return@LaunchedEffect
+        delay(5_000L)
+        expandedId = null
+        autoPeekToken = 0
+    }
+
+    val hasExpanded = expandedId != null && actives.any { it.id == expandedId }
+    LaunchedEffect(hasExpanded) {
+        if (expandedId != null && !hasExpanded) {
+            expandedId = null
+            autoPeekToken = 0
+        }
+    }
+
+    val expandedSc = expandedId?.let { id -> actives.firstOrNull { it.id == id } }
     val cutout = if (scope.turned) Modifier else Modifier.windowInsetsPadding(WindowInsets.displayCutout)
 
     AnimatedVisibility(
@@ -741,12 +786,22 @@ internal fun BoxScope.FullscreenSuperChatOverlay(
             .widthIn(min = 220.dp, max = 380.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // Top: Persistent detail card — grows/shrinks upward so the bottom capsule strip never jumps.
-            selectedSc?.let { active ->
+            // Top: Expands upward on new SC (5s auto-peek) or capsule tap so bottom capsules never jump.
+            AnimatedVisibility(
+                visible = expandedSc != null,
+                enter = fadeIn(YoinMotion.defaultEffectsSpec()) + expandVertically(
+                    animationSpec = YoinMotion.defaultSpatialSpec(),
+                    expandFrom = Alignment.Bottom,
+                ),
+                exit = fadeOut(YoinMotion.fastEffectsSpec()) + shrinkVertically(
+                    animationSpec = YoinMotion.fastSpatialSpec(),
+                    shrinkTowards = Alignment.Bottom,
+                ),
+            ) {
                 val motion = MaterialTheme.motionScheme
                 AnimatedContent(
-                    targetState = active,
-                    contentKey = { it.id },
+                    targetState = expandedSc,
+                    contentKey = { it?.id ?: 0L },
                     contentAlignment = Alignment.BottomStart,
                     transitionSpec = {
                         (fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { it / 4 }) togetherWith
@@ -755,24 +810,27 @@ internal fun BoxScope.FullscreenSuperChatOverlay(
                     },
                     label = "fullscreenScCard",
                 ) { sc ->
-                    FullscreenSuperChatCard(
-                        sc = sc,
-                        nowSec = vm.nowEpochSec,
-                        roomEmotes = vm.roomEmotes,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+                    if (sc != null) {
+                        FullscreenSuperChatCard(
+                            sc = sc,
+                            nowSec = vm.nowEpochSec,
+                            roomEmotes = vm.roomEmotes,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                    }
                 }
             }
 
             // Bottom: Left-1/3 horizontal capsule strip pinned to the bottom edge.
             SuperChatCapsuleStrip(
                 items = actives,
-                selectedId = selectedSc?.id,
+                selectedId = expandedSc?.id,
                 nowSec = vm.nowEpochSec,
                 fullscreen = true,
                 onSelect = { id ->
                     haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                    selectedId = id
+                    autoPeekToken = 0
+                    expandedId = if (expandedId == id) null else id
                 },
                 modifier = Modifier.fillMaxWidth(),
             )

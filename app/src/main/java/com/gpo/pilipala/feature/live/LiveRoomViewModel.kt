@@ -3,6 +3,7 @@ package com.gpo.pilipala.feature.live
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,12 @@ internal class LiveRoomViewModel(
     // ── SuperChat (active only) ───────────────────────────────────────────
     val activeSuperChats = mutableStateListOf<SuperChatItem>()
     var nowEpochSec by mutableLongStateOf(System.currentTimeMillis() / 1000L)
+        private set
+    /** ID of the most recently arrived live WebSocket SC (not initial room load). */
+    var latestRealtimeScId by mutableLongStateOf(0L)
+        private set
+    /** Monotonic counter incremented when a brand-new live WebSocket SC arrives. */
+    var realtimeScSeq by mutableIntStateOf(0)
         private set
 
     // ── Relation ──────────────────────────────────────────────────────────
@@ -352,7 +359,7 @@ internal class LiveRoomViewModel(
             }
             val items = raw.mapNotNull { LiveMessages.superChatItem(it, now) }
                 .filter { it.endTimeSec > now }
-                .sortedBy { it.startTimeSec }
+                .sortedWith(compareByDescending<SuperChatItem> { it.startTimeSec }.thenByDescending { it.id })
             if (items.isEmpty()) return@launch
             val chatsToAppend = ArrayList<LiveChat>(items.size)
             for (sc in items) {
@@ -360,7 +367,7 @@ internal class LiveRoomViewModel(
                     chatsToAppend += sc.toLiveChat()
                 }
             }
-            if (chatsToAppend.isNotEmpty()) appendChats(chatsToAppend)
+            if (chatsToAppend.isNotEmpty()) appendChats(chatsToAppend.asReversed())
             ensureScTicker()
         }
     }
@@ -368,7 +375,12 @@ internal class LiveRoomViewModel(
     private fun handleSuperChat(sc: SuperChatItem) {
         val now = System.currentTimeMillis() / 1000L
         nowEpochSec = now
-        upsertActiveSuperChat(activeSuperChats, sc, now)
+        val isNew = activeSuperChats.none { it.id == sc.id }
+        val inserted = upsertActiveSuperChat(activeSuperChats, sc, now)
+        if (isNew && inserted) {
+            latestRealtimeScId = sc.id
+            realtimeScSeq++
+        }
         ensureScTicker()
     }
 

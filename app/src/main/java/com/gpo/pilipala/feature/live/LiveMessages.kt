@@ -306,7 +306,7 @@ internal fun pruneExpiredSuperChats(list: MutableList<SuperChatItem>, nowSec: Lo
     return removed
 }
 
-/** Inserts or updates an active SuperChat by ID (e.g., merging a late `_JPN` translation). */
+/** Inserts or updates an active SuperChat by ID, keeping newest items first regardless of price. */
 internal fun upsertActiveSuperChat(list: MutableList<SuperChatItem>, item: SuperChatItem, nowSec: Long): Boolean {
     pruneExpiredSuperChats(list, nowSec)
     if (item.endTimeSec <= nowSec) return false
@@ -326,7 +326,10 @@ internal fun upsertActiveSuperChat(list: MutableList<SuperChatItem>, item: Super
         )
         return true
     }
-    list += item
+    val insertAt = list.indexOfFirst {
+        it.startTimeSec < item.startTimeSec || (it.startTimeSec == item.startTimeSec && it.id < item.id)
+    }
+    if (insertAt >= 0) list.add(insertAt, item) else list.add(item)
     return true
 }
 
