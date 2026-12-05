@@ -126,6 +126,7 @@ class PlaybackService : MediaSessionService() {
         /** Tapping the notification returns to the page that is playing [t]. */
         internal fun sessionActivity(context: Context, t: PlayTarget): PendingIntent {
             val link = when {
+                t.isLive -> "https://live.bilibili.com/${t.roomId}"
                 t.isPgc && t.epId > 0 -> "https://www.bilibili.com/bangumi/play/ep${t.epId}"
                 t.bvid.isNotBlank() -> "https://www.bilibili.com/video/${t.bvid}"
                 else -> "https://www.bilibili.com/video/av${t.aid}"

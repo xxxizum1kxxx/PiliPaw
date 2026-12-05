@@ -268,13 +268,13 @@ internal fun PlayerSheetPages(
             )
             when (p) {
                 SheetPage.Main -> MainPage(ctrl, onOpen = { page = it }, onClose = close)
-                SheetPage.Quality -> QualitySliderPage(ctrl)
+                SheetPage.Quality -> if (ctrl.isLive) LiveQualityPage(ctrl, close) else QualitySliderPage(ctrl)
                 SheetPage.Audio -> AudioPage(ctrl, close)
                 SheetPage.Codec -> CodecPage(ctrl, close)
                 SheetPage.Speed -> SpeedSliderPage(ctrl)
                 SheetPage.Skip -> SkipPage(ctrl)
                 SheetPage.Cast -> CastPage(ctrl)
-                SheetPage.Danmaku -> DanmakuPage(onOpenBlock = { page = SheetPage.DanmakuBlock })
+                SheetPage.Danmaku -> DanmakuPage(onOpenBlock = { page = SheetPage.DanmakuBlock }, isLive = ctrl.isLive)
                 SheetPage.Sleep -> SleepPage(ctrl, close)
                 SheetPage.Subtitle -> SubtitlePage(ctrl, close)
                 SheetPage.DanmakuBlock -> DanmakuBlockRulesEditor()
@@ -458,6 +458,54 @@ private fun MainPage(ctrl: PiliPlayerController, onOpen: (SheetPage) -> Unit, on
         "关闭"
     }
 
+    if (ctrl.isLive) {
+        SegmentedGroup(
+            buildList {
+                if (ctrl.liveQualities.isNotEmpty()) {
+                    add(RowSpec(YoinSymbols.Hd, "画质", value = ctrl.liveQualityLabel) { onOpen(SheetPage.Quality) })
+                }
+                add(RowSpec(YoinSymbols.Danmaku, "弹幕设置") { onOpen(SheetPage.Danmaku) })
+            },
+        )
+        Spacer(Modifier.height(GroupGap))
+        PlaybackToggles(
+            listOf(
+                PlaybackToggle(YoinSymbols.Headphones, "后台播放", background) { AppSettings.set(AppSettings.backgroundPlay, !background) },
+                PlaybackToggle(YoinSymbols.DarkMode, "熄屏播放", ctrl.screenOffListen) { ctrl.toggleScreenOffListen() },
+            ),
+        )
+        Spacer(Modifier.height(8.dp))
+        SegmentedGroup(listOf(RowSpec(YoinSymbols.Sleep, "定时关闭", value = sleepValue) { onOpen(SheetPage.Sleep) }))
+        if (shot != null) {
+            Spacer(Modifier.height(GroupGap))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(SheetGroupSpacing)) {
+                SheetGroupButton(YoinSymbols.Camera, "截图", modifier = Modifier.weight(1f), onClick = {
+                    onClose()
+                    shot()
+                })
+            }
+        }
+        Spacer(Modifier.height(GroupGap))
+        MoreToggle(
+            open = more,
+            subtitle = "画面",
+            onToggle = {
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                more = !more
+            },
+        )
+        AnimatedVisibility(
+            visible = more,
+            enter = fadeIn(YoinMotion.defaultEffectsSpec()) + expandVertically(YoinMotion.defaultSpatialSpec()),
+            exit = fadeOut(YoinMotion.fastEffectsSpec()) + shrinkVertically(YoinMotion.fastSpatialSpec()),
+        ) {
+            Column(Modifier.padding(top = 8.dp)) {
+                PictureFitChoice()
+            }
+        }
+        return
+    }
+
     // 1 · 画质, 倍速, 字幕, 弹幕, 章节: settings, each a row with its value; tap for its page.
     SegmentedGroup(
         buildList {
@@ -609,7 +657,7 @@ private val GroupGap = 24.dp
 
 /** 更多: a quiet row that folds the rarely changed settings in and out. */
 @Composable
-private fun MoreToggle(open: Boolean, onToggle: () -> Unit) {
+private fun MoreToggle(open: Boolean, subtitle: String = "音质 · 解码 · 线路 · 画面", onToggle: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, YoinMotion.defaultSpatialSpec(), label = "moreTurn")
     Row(
@@ -621,7 +669,7 @@ private fun MoreToggle(open: Boolean, onToggle: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("更多", style = MaterialTheme.typography.labelLarge, color = scheme.primary, modifier = Modifier.weight(1f))
-        Text("音质 · 解码 · 线路 · 画面", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        Text(subtitle, style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
         Icon(
             YoinSymbols.ChevronRight,
             null,
@@ -629,6 +677,18 @@ private fun MoreToggle(open: Boolean, onToggle: () -> Unit) {
             tint = scheme.onSurfaceVariant,
         )
     }
+}
+
+@Composable
+private fun LiveQualityPage(ctrl: PiliPlayerController, close: () -> Unit) {
+    SegmentedGroup(
+        ctrl.liveQualities.map { q ->
+            RowSpec(icon = null, title = q.desc, selected = q.qn == ctrl.currentQn) {
+                ctrl.selectQuality(q.qn)
+                close()
+            }
+        },
+    )
 }
 
 @Composable
@@ -658,7 +718,7 @@ private fun CodecPage(ctrl: PiliPlayerController, close: () -> Unit) {
 }
 
 @Composable
-private fun DanmakuPage(onOpenBlock: () -> Unit) {
+private fun DanmakuPage(onOpenBlock: () -> Unit, isLive: Boolean = false) {
     val haptics = LocalHapticFeedback.current
     val hideScroll by AppSettings.danmakuHideScroll.state.collectAsState()
     val hideTop by AppSettings.danmakuHideTop.state.collectAsState()
@@ -749,21 +809,23 @@ private fun DanmakuPage(onOpenBlock: () -> Unit) {
         onChange = { AppSettings.set(AppSettings.danmakuSpeed, (it * 10).roundToInt() / 10f) },
     )
 
-    SectionLabel("屏蔽")
-    SegmentedGroup(
-        listOf(
-            RowSpec(YoinSymbols.VisibilityOff, "屏蔽词", value = if (ruleCount > 0) "$ruleCount 条" else null) { onOpenBlock() },
-            RowSpec(YoinSymbols.Copy, "合并重复弹幕", switch = merge) { AppSettings.set(DanmakuMergeDuplicates, !merge) },
-        ),
-    )
-    SliderSetting(
-        label = "屏蔽等级",
-        value = blockLevel.toFloat(),
-        range = 0f..10f,
-        steps = 9,
-        display = { danmakuLevelLabel(it.roundToInt()) },
-        onChange = { AppSettings.set(DanmakuBlockLevel, it.roundToInt().coerceIn(0, 10)) },
-    )
+    if (!isLive) {
+        SectionLabel("屏蔽")
+        SegmentedGroup(
+            listOf(
+                RowSpec(YoinSymbols.VisibilityOff, "屏蔽词", value = if (ruleCount > 0) "$ruleCount 条" else null) { onOpenBlock() },
+                RowSpec(YoinSymbols.Copy, "合并重复弹幕", switch = merge) { AppSettings.set(DanmakuMergeDuplicates, !merge) },
+            ),
+        )
+        SliderSetting(
+            label = "屏蔽等级",
+            value = blockLevel.toFloat(),
+            range = 0f..10f,
+            steps = 9,
+            display = { danmakuLevelLabel(it.roundToInt()) },
+            onChange = { AppSettings.set(DanmakuBlockLevel, it.roundToInt().coerceIn(0, 10)) },
+        )
+    }
 }
 
 @Composable

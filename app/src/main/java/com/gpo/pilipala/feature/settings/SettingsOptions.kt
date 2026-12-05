@@ -1,7 +1,7 @@
 package com.gpo.pilipala.feature.settings
 
 import androidx.compose.ui.graphics.vector.ImageVector
-import com.gpo.pilipala.feature.live.LiveQnChoices
+import com.gpo.pilipala.feature.player.LiveQnChoices
 import com.gpo.pilipala.ui.components.seam.SeamTopStyle
 import com.gpo.pilipala.ui.theme.ThemeSettings
 import com.gpo.yoin.symbols.YoinSymbols

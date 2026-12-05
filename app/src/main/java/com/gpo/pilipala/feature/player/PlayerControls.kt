@@ -193,17 +193,17 @@ private fun TextStyle.onVideo(): TextStyle = copy(shadow = Shadow(Color.Black.co
 /** Auto-hide: the controls fold away a few seconds after the last touch while playing. */
 @Composable
 internal fun ChromeAutoHide(ctrl: PiliPlayerController, ui: PlayerChromeState, fullscreen: Boolean) {
-    LaunchedEffect(ui.visible, ui.locked, ctrl.isPlaying, ui.poke, ui.sheet, ui.composing, ui.feedback.seekTargetMs, ui.scrub.fraction) {
-        if (ui.visible && ctrl.isPlaying && ui.sheet == null && !ui.composing &&
+    LaunchedEffect(ui.visible, ui.locked, ctrl.isPlaying, ctrl.phase, ui.poke, ui.sheet, ui.composing, ui.feedback.seekTargetMs, ui.scrub.fraction) {
+        if (ui.visible && ctrl.isPlaying && ctrl.phase !is PlayerPhase.Offline && ui.sheet == null && !ui.composing &&
             ui.feedback.seekTargetMs == null && ui.scrub.fraction == null
         ) {
             delay(if (ui.locked) 1800 else 3800)
             ui.visible = false
         }
     }
-    // The end, a failure: bring the controls back (replay, retry, next).
-    LaunchedEffect(ctrl.ended, ctrl.phase is PlayerPhase.Error) {
-        if (ctrl.ended || ctrl.phase is PlayerPhase.Error) ui.visible = true
+    // The end, a failure, or offline: bring the controls back (replay, retry, back).
+    LaunchedEffect(ctrl.ended, ctrl.phase is PlayerPhase.Error, ctrl.phase is PlayerPhase.Offline) {
+        if (ctrl.ended || ctrl.phase is PlayerPhase.Error || ctrl.phase is PlayerPhase.Offline) ui.visible = true
     }
     LaunchedEffect(fullscreen) {
         if (!fullscreen) ui.locked = false
@@ -285,13 +285,13 @@ internal fun Modifier.playerGestures(
     }
     val holdCallbacks = remember(ctrl, feedback, haptics) {
         PlayerHoldCallbacks(
-            canHold = { ctrl.isPlaying },
+            canHold = { ctrl.isPlaying && !ctrl.isLive },
             runHold = { pointer, step -> holdSpeed(pointer, step, ctrl, feedback, haptics) },
         )
     }
     return this
         // Two fingers pinching the inline picture in: 仅听声音 (the video page's listen flight).
-        .pinchToListen(enabled = { !locked && !latestFullscreen && !minimal })
+        .pinchToListen(enabled = { !locked && !latestFullscreen && !minimal && !ctrl.isLive })
         .playerSurfaceGestures(
             locked = locked,
             fullscreen = fullscreen,
@@ -338,6 +338,10 @@ internal class ChromeActions(
     val onCast: () -> Unit,
     /** 截图; null while there is no picture to take. */
     val onShot: (() -> Unit)? = null,
+    /** 刷新 (live only). */
+    val onRefresh: (() -> Unit)? = null,
+    /** 熄屏播放 (live only). */
+    val onScreenOff: (() -> Unit)? = null,
 )
 
 @Composable
@@ -352,6 +356,7 @@ internal fun rememberChromeActions(
     onShot: (() -> Unit)? = null,
 ): ChromeActions {
     val haptics = LocalHapticFeedback.current
+    val toast = com.gpo.pilipala.ui.components.rememberToast()
     val danmakuOn by AppSettings.danmakuEnabled.state.collectAsState()
     val canSend = rememberCanSendDanmaku(ctrl.target)
     return ChromeActions(
@@ -367,7 +372,7 @@ internal fun rememberChromeActions(
             ui.poke()
         },
         // Typing needs the IME, which does not turn with the picture.
-        onSend = if (canSend && !turned) {
+        onSend = if (!ctrl.isLive && canSend && !turned) {
             { ui.composing = true }
         } else {
             null
@@ -393,6 +398,23 @@ internal fun rememberChromeActions(
         },
         onCast = { ui.sheet = SheetPage.Cast },
         onShot = onShot,
+        onRefresh = if (ctrl.isLive) {
+            {
+                ctrl.refreshLive()
+                ui.poke()
+            }
+        } else {
+            null
+        },
+        onScreenOff = if (ctrl.isLive) {
+            {
+                ctrl.toggleScreenOffListen()
+                toast(if (ctrl.screenOffListen) "熄屏播放" else "屏幕常亮")
+                ui.poke()
+            }
+        } else {
+            null
+        },
     )
 }
 
@@ -436,6 +458,7 @@ private fun DanmakuToggleIcon(on: Boolean) {
 @Composable
 internal fun InlineCorners(
     actions: ChromeActions,
+    isLive: Boolean = false,
     canPip: Boolean,
     topInset: Dp,
     reveal: () -> Float,
@@ -475,13 +498,15 @@ internal fun InlineCorners(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 投屏 stands apart from the pill: a round button like 返回 (lit while casting).
-            val casting = com.gpo.pilipala.feature.player.cast.CastSession.device != null
-            CornerButton(
-                if (casting) YoinSymbols.CastConnected else YoinSymbols.Cast,
-                "投屏",
-                actions.onCast,
-                tint = if (casting) MaterialTheme.colorScheme.primary else OnVideo,
-            )
+            if (!isLive) {
+                val casting = com.gpo.pilipala.feature.player.cast.CastSession.device != null
+                CornerButton(
+                    if (casting) YoinSymbols.CastConnected else YoinSymbols.Cast,
+                    "投屏",
+                    actions.onCast,
+                    tint = if (casting) MaterialTheme.colorScheme.primary else OnVideo,
+                )
+            }
             Row(
                 Modifier.background(CornerPlate, YoinShapeTokens.Full),
                 verticalAlignment = Alignment.CenterVertically,
@@ -651,6 +676,24 @@ internal fun InlineStrip(
     modifier: Modifier = Modifier,
 ) {
     CompositionLocalProvider(LocalContentColor provides ink.content, LocalPlayerInk provides ink) {
+        if (ctrl.isLive) {
+            Row(
+                modifier.fillMaxWidth().height(44.dp).padding(start = 4.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PlayPauseButton(ctrl, actions.onPlay)
+                actions.onRefresh?.let { RefreshButton(it) }
+                Spacer(Modifier.weight(1f))
+                if (ctrl.liveQualities.isNotEmpty()) {
+                    PillButton(text = ctrl.liveQualityLabel, onClick = actions.onQuality)
+                }
+                actions.onScreenOff?.let {
+                    ScreenOffButton(ctrl, onClick = it, activeContainer = ink.pill, activeContent = ink.pillContent)
+                }
+                FullscreenButton(fullscreen = false, onClick = actions.onFullscreen)
+            }
+            return@CompositionLocalProvider
+        }
         Column(modifier.fillMaxWidth()) {
             PlayerSeekBar(
                 ctrl = ctrl,
@@ -694,6 +737,45 @@ internal fun InlineStrip(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RefreshButton(onClick: () -> Unit, size: Dp = 44.dp) {
+    IconButton(
+        onClick = onClick,
+        shapes = IconButtonDefaults.shapes(),
+        colors = IconButtonDefaults.iconButtonColors(contentColor = LocalPlayerInk.current.content),
+        modifier = Modifier.size(size),
+    ) {
+        Icon(YoinSymbols.Refresh, contentDescription = "刷新")
+    }
+}
+
+@Composable
+private fun ScreenOffButton(
+    ctrl: PiliPlayerController,
+    onClick: () -> Unit,
+    size: Dp = 44.dp,
+    activeContainer: Color = OnVideo.copy(alpha = 0.2f),
+    activeContent: Color = LocalPlayerInk.current.content,
+) {
+    val on = ctrl.screenOffListen
+    val block by animateColorAsState(
+        if (on) activeContainer else Color.Transparent,
+        YoinMotion.defaultEffectsSpec(),
+        label = "screenOffBlock",
+    )
+    IconButton(
+        onClick = onClick,
+        shapes = IconButtonDefaults.shapes(),
+        colors = IconButtonDefaults.iconButtonColors(
+            containerColor = block,
+            contentColor = if (on) activeContent else LocalPlayerInk.current.content,
+        ),
+        modifier = Modifier.size(size),
+    ) {
+        Icon(YoinSymbols.DarkMode, contentDescription = if (on) "屏幕常亮" else "熄屏播放")
     }
 }
 
@@ -767,13 +849,19 @@ internal fun FullscreenTopBar(
                     Icon(YoinSymbols.Edit, contentDescription = "发弹幕")
                 }
             }
-            val casting = com.gpo.pilipala.feature.player.cast.CastSession.device != null
-            IconButton(onClick = actions.onCast, shapes = IconButtonDefaults.shapes()) {
-                Icon(
-                    if (casting) YoinSymbols.CastConnected else YoinSymbols.Cast,
-                    contentDescription = "投屏",
-                    tint = if (casting) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                )
+            if (!ctrl.isLive) {
+                val casting = com.gpo.pilipala.feature.player.cast.CastSession.device != null
+                IconButton(onClick = actions.onCast, shapes = IconButtonDefaults.shapes()) {
+                    Icon(
+                        if (casting) YoinSymbols.CastConnected else YoinSymbols.Cast,
+                        contentDescription = "投屏",
+                        tint = if (casting) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    )
+                }
+            } else {
+                actions.onScreenOff?.let {
+                    ScreenOffButton(ctrl, onClick = it, size = 48.dp, activeContent = OnVideo)
+                }
             }
             IconButton(onClick = actions.onDanmaku, shapes = IconButtonDefaults.shapes()) {
                 DanmakuToggleIcon(danmakuOn)
@@ -828,23 +916,31 @@ internal fun FullscreenBottomBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PlayPauseButton(ctrl, actions.onPlay, size = 48.dp)
-            NextButton(ctrl, actions.onNext)
-            TimeLabels(ctrl, ui, big = true, modifier = Modifier.padding(start = 6.dp, end = 12.dp))
-            PlayerSeekBar(
-                ctrl = ctrl,
-                scrub = ui.scrub,
-                onPoke = ui::poke,
-                frame = { ui.frame },
-                running = running,
-                feedback = ui.feedback,
-                modifier = Modifier.weight(1f),
-            )
-            Spacer(Modifier.width(10.dp))
-            SubtitleButton(ctrl, actions.onSubtitles)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillButton(text = if (ctrl.speed == 1f) "倍速" else speedLabel(ctrl.speed), onClick = actions.onSpeed)
-                if (ctrl.info != null) {
-                    PillButton(text = Qualities.videoShort(ctrl.currentQn), onClick = actions.onQuality)
+            if (ctrl.isLive) {
+                actions.onRefresh?.let { RefreshButton(it, size = 48.dp) }
+                Spacer(Modifier.weight(1f))
+                if (ctrl.liveQualities.isNotEmpty()) {
+                    PillButton(text = ctrl.liveQualityLabel, onClick = actions.onQuality)
+                }
+            } else {
+                NextButton(ctrl, actions.onNext)
+                TimeLabels(ctrl, ui, big = true, modifier = Modifier.padding(start = 6.dp, end = 12.dp))
+                PlayerSeekBar(
+                    ctrl = ctrl,
+                    scrub = ui.scrub,
+                    onPoke = ui::poke,
+                    frame = { ui.frame },
+                    running = running,
+                    feedback = ui.feedback,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(10.dp))
+                SubtitleButton(ctrl, actions.onSubtitles)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PillButton(text = if (ctrl.speed == 1f) "倍速" else speedLabel(ctrl.speed), onClick = actions.onSpeed)
+                    if (ctrl.info != null) {
+                        PillButton(text = Qualities.videoShort(ctrl.currentQn), onClick = actions.onQuality)
+                    }
                 }
             }
             FullscreenButton(fullscreen = true, onClick = actions.onFullscreen)

@@ -168,7 +168,7 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(Unit) {
                     for (link in deepLinks) {
                         val top = backStack.lastOrNull()
-                        if (link.resume && (top is Route.Video || top is Route.Bangumi)) continue
+                        if (link.resume && (top is Route.Video || top is Route.Bangumi || top is Route.LiveRoom)) continue
                         // A launcher shortcut for the page that is already open (the same video, 稍后再看 …).
                         if (link.shortcut && (top == link.route || (top is Route.Video && top.bvid == (link.route as? Route.Video)?.bvid))) continue
                         // Through the navigator, so the covered page is frozen for its later reveal.

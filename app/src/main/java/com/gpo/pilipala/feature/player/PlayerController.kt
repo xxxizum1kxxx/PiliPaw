@@ -49,6 +49,7 @@ internal sealed interface PlayerPhase {
     data object Idle : PlayerPhase
     data object Loading : PlayerPhase
     data object Ready : PlayerPhase
+    data class Offline(val label: String = "未开播") : PlayerPhase
     data class Error(val message: String) : PlayerPhase
 }
 
@@ -76,7 +77,10 @@ private val sessionIds = AtomicInteger(0)
 internal class PiliPlayerController(
     private val context: Context,
     preview: Boolean = false,
+    internal val hostSlot: com.gpo.pilipala.feature.sources.PlayerSlot? = null,
 ) : BiliPlayerState(), RememberObserver {
+    private val slot: com.gpo.pilipala.feature.sources.PlayerSlot
+        get() = hostSlot ?: com.gpo.pilipala.feature.sources.PlayerSlot.Bili(this)
     /**
      * A 单列 card's preview (FeedPreview.kt): muted, no audio focus, no session or
      * notification, nothing written to history or resume memory. [adopt] turns it into a
@@ -101,6 +105,17 @@ internal class PiliPlayerController(
     /** Came from a card's preview: the page draws it through a TextureView, flight included. */
     var handedOver by mutableStateOf(false)
         private set
+
+    val isLive: Boolean get() = target?.isLive == true
+    var liveQualities by mutableStateOf<List<LiveQn>>(emptyList())
+        private set
+    var screenOffListen by mutableStateOf(false)
+        private set
+    var userPaused by mutableStateOf(false)
+        private set
+    private var liveCandidates: List<String> = emptyList()
+    val liveQualityLabel: String
+        get() = liveQualities.firstOrNull { it.qn == currentQn }?.desc ?: LiveQnNames[currentQn] ?: "画质"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + ScopeErrors)
     private var exo: ExoPlayer? = null
@@ -286,7 +301,7 @@ internal class PiliPlayerController(
             mirror?.isPlaying = playing
             onPlayingChanged(playing)
             // A page's player starting: the mini bar's other video steps aside (PlayerHost.kt).
-            if (playing && !preview) com.gpo.pilipala.feature.sources.PlayerHost.started(com.gpo.pilipala.feature.sources.PlayerSlot.Bili(this@PiliPlayerController))
+            if (playing && !preview) com.gpo.pilipala.feature.sources.PlayerHost.started(slot)
             // Every start, not only the first: the notification may have gone to another player.
             if (playing) {
                 hostWanted = true
@@ -332,6 +347,20 @@ internal class PiliPlayerController(
 
         override fun onPlayerError(error: PlaybackException) {
             val p = exo ?: return
+            if (isLive) {
+                if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+                    p.seekToDefaultPosition()
+                    p.prepare()
+                    return
+                }
+                if (urlAttempt + 1 < liveCandidates.size) {
+                    urlAttempt++
+                    prepareLive(playWhenReady = true)
+                } else {
+                    phase = PlayerPhase.Error("播放失败")
+                }
+                return
+            }
             val pi = info
             val candidates = maxCandidates(pi)
             val pos = p.currentPosition.coerceAtLeast(positionMs)
@@ -399,12 +428,97 @@ internal class PiliPlayerController(
     /** [fresh]: a queue step — start from 0 and play, whatever history says. */
     fun load(t: PlayTarget, force: Boolean = false, fresh: Boolean = false) {
         val cur = target
+        if (t.isLive) {
+            if (!force && !fresh && cur != null && cur.isLive && cur.roomId == t.roomId && cur.liveOffline == t.liveOffline &&
+                phase !is PlayerPhase.Error && phase !is PlayerPhase.Idle
+            ) {
+                if (cur != t) {
+                    target = t
+                    session?.setSessionActivity(PlaybackService.sessionActivity(context, t))
+                    sessionPlayer?.notifyMetadataChanged()
+                }
+                return
+            }
+            if (cur != null && !cur.isLive && !preview) {
+                ResumeMemory.put(cur.cid, positionMs)
+                heartbeat(if (ended) -1 else exactPositionMs() / 1000, force = true)
+            }
+            heartbeatJob?.cancel()
+            loadJob?.cancel()
+            sideJobs.forEach { it.cancel() }
+            sideJobs.clear()
+            subtitleJob?.cancel()
+            skipWatch?.cancel()
+            phase = PlayerPhase.Loading
+            target = t
+            info = null
+            positionMs = 0L
+            durationMs = 0L
+            bufferedMs = 0L
+            firstFrameRendered = false
+            ended = false
+            urlAttempt = 0
+            danmaku = emptyList()
+            subtitles = emptyList()
+            subtitleIndex = -1
+            subtitleLines = emptyList()
+            subtitlesReady = false
+            subtitleLoading = false
+            lyricsBorrowedSubtitle = false
+            chapters = emptyList()
+            shots = null
+            heat = null
+            skips = emptyList()
+            lastSkip = null
+            askSkip = null
+            skipsHandled.clear()
+            liveQualities = emptyList()
+            liveCandidates = emptyList()
+            seekGeneration++
+            exo?.stop()
+            exo?.clearMediaItems()
+            session?.setSessionActivity(PlaybackService.sessionActivity(context, t))
+            sessionPlayer?.notifyMetadataChanged()
+            refreshSessionControls()
+            if (t.liveOffline) {
+                phase = PlayerPhase.Offline("未开播")
+                return
+            }
+            userPaused = false
+            val wishQn = currentQn.takeIf { force && it > 0 } ?: LiveDefaultQn.value
+            loadJob = scope.launch {
+                try {
+                    val livePi = LiveStreamApi.fetch(t.roomId, wishQn)
+                    if (livePi.liveOffline) {
+                        liveQualities = emptyList()
+                        liveCandidates = emptyList()
+                        phase = PlayerPhase.Offline("未开播")
+                        return@launch
+                    }
+                    liveQualities = livePi.qualities
+                    currentQn = livePi.currentQn
+                    liveCandidates = livePi.candidates
+                    urlAttempt = 0
+                    if (!firstFrameRendered) videoAspect = if (livePi.isPortrait) 9f / 16f else 16f / 9f
+                    if (liveCandidates.isEmpty()) {
+                        phase = PlayerPhase.Error("没有可用的播放地址")
+                    } else {
+                        prepareLive(playWhenReady = true)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    phase = PlayerPhase.Error(e.message?.takeIf { it.isNotBlank() } ?: "加载失败")
+                }
+            }
+            return
+        }
         if (!force && !fresh && cur != null && cur.cid == t.cid && cur.epId == t.epId && cur.bvid == t.bvid &&
             phase !is PlayerPhase.Error && phase !is PlayerPhase.Idle
         ) {
             return
         }
-        if (cur != null && cur.cid != t.cid && !preview) {
+        if (cur != null && !cur.isLive && cur.cid != t.cid && !preview) {
             ResumeMemory.put(cur.cid, positionMs)
             heartbeat(if (ended) -1 else exactPositionMs() / 1000, force = true)
         }
@@ -581,7 +695,28 @@ internal class PiliPlayerController(
         load(t, force = true)
     }
 
+    fun toggleScreenOffListen() {
+        screenOffListen = !screenOffListen
+        syncBackgroundHost()
+    }
+
+    fun refreshLive() {
+        val t = target?.takeIf { it.isLive } ?: return
+        load(t, force = true)
+    }
+
     override fun play() {
+        if (isLive) {
+            userPaused = false
+            val p = exo
+            if (phase is PlayerPhase.Error || p == null || p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
+                refreshLive()
+            } else {
+                p.seekToDefaultPosition()
+                p.play()
+            }
+            return
+        }
         val p = exo ?: return
         if (phase is PlayerPhase.Error) {
             retry()
@@ -593,6 +728,11 @@ internal class PiliPlayerController(
     }
 
     override fun pause() {
+        if (isLive) userPaused = true
+        exo?.pause()
+    }
+
+    fun pauseForLifecycle() {
         exo?.pause()
     }
 
@@ -820,13 +960,17 @@ internal class PiliPlayerController(
             .build()
     }
 
-    private fun sessionButtons(): List<CommandButton> = PlaybackService.buttons(
-        hasPrevious = hasPrevious,
-        hasNext = hasNext,
-        mode = queue?.mode?.value,
-        liked = pageLiked.takeIf { BiliClient.isLoggedIn },
-        audioOnly = audioOnly,
-    )
+    private fun sessionButtons(): List<CommandButton> = if (isLive) {
+        emptyList()
+    } else {
+        PlaybackService.buttons(
+            hasPrevious = hasPrevious,
+            hasNext = hasNext,
+            mode = queue?.mode?.value,
+            liked = pageLiked.takeIf { BiliClient.isLoggedIn },
+            audioOnly = audioOnly,
+        )
+    }
 
     private var lastButtons: List<CommandButton>? = null
 
@@ -868,6 +1012,13 @@ internal class PiliPlayerController(
     }
 
     fun selectQuality(qn: Int) {
+        if (isLive) {
+            if (qn == currentQn) return
+            AppSettings.set(LiveDefaultQn, qn)
+            currentQn = qn
+            refreshLive()
+            return
+        }
         val pi = info ?: return
         val t = target ?: return
         if (qn == currentQn) return
@@ -961,7 +1112,7 @@ internal class PiliPlayerController(
     private var cdnSession = -1L
 
     override fun release() {
-        com.gpo.pilipala.feature.sources.PlayerHost.released(com.gpo.pilipala.feature.sources.PlayerSlot.Bili(this))
+        com.gpo.pilipala.feature.sources.PlayerHost.released(slot)
         if (cdnSession >= 0 && com.gpo.pilipala.feature.player.cdn.CdnRouter.sessionId() == cdnSession) {
             com.gpo.pilipala.feature.player.cdn.CdnRouter.endSession()
         }
@@ -991,6 +1142,10 @@ internal class PiliPlayerController(
         lastButtons = null
         queue = null
         audioOnly = false
+        screenOffListen = false
+        userPaused = false
+        liveQualities = emptyList()
+        liveCandidates = emptyList()
         hostWanted = false
         session?.let { if (hosted) PlaybackService.detach(it) }
         hosted = false
@@ -1022,7 +1177,13 @@ internal class PiliPlayerController(
     }
 
     /** A page's player (not a feed preview) with a video it was playing: worth keeping when its page goes. */
-    val keepable: Boolean get() = !preview && target != null && !ended && (isPlaying || playWhenReady)
+    val keepable: Boolean
+        get() = !preview && target != null && if (isLive) {
+            !target!!.liveOffline && phase !is PlayerPhase.Offline && phase !is PlayerPhase.Error &&
+                !userPaused && (isPlaying || playWhenReady)
+        } else {
+            !ended && (isPlaying || playWhenReady)
+        }
 
     override fun onAbandoned() {
         release()
@@ -1073,13 +1234,18 @@ internal class PiliPlayerController(
         syncBackgroundHost()
     }
 
-    /** Hands the session to [PlaybackService] (notification + foreground) while background play or 仅听声音 wants it. */
+    fun detachBackgroundHost() {
+        hostWanted = false
+        syncBackgroundHost()
+    }
+
+    /** Hands the session to [PlaybackService] (notification + foreground) while background play, 熄屏播放 or 仅听声音 wants it. */
     private fun syncBackgroundHost() {
         val s = session ?: return
         // 仅听声音 is listening: it always gets the notification and keeps playing in the
         // background, whatever 后台播放 says. So does a page already in the background
         // (the picture just came back from the notification: let it be until the page returns).
-        val want = hostWanted && (AppSettings.backgroundPlay.value || audioOnly || backgrounded)
+        val want = hostWanted && (AppSettings.backgroundPlay.value || audioOnly || screenOffListen || backgrounded)
         // Hosted, but another player (YouTube's, a Mix's next) took the notification meanwhile:
         // attach again, or the controls stay gone while this one plays.
         if (want == hosted && (!want || PlaybackService.isHosting(s))) return
@@ -1118,6 +1284,16 @@ internal class PiliPlayerController(
         override fun getMediaMetadata(): MediaMetadata = sessionMetadata()
 
         override fun play() = this@PiliPlayerController.play()
+
+        override fun pause() = this@PiliPlayerController.pause()
+
+        override fun setPlayWhenReady(playWhenReady: Boolean) {
+            if (isLive) {
+                if (playWhenReady) this@PiliPlayerController.play() else this@PiliPlayerController.pause()
+            } else {
+                super.setPlayWhenReady(playWhenReady)
+            }
+        }
 
         override fun getAvailableCommands(): Player.Commands = sessionCommands(super.getAvailableCommands())
 
@@ -1166,9 +1342,34 @@ internal class PiliPlayerController(
         val previous = intArrayOf(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
         val next = intArrayOf(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         val b = base.buildUpon()
+        if (isLive) {
+            b.removeAll(
+                Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_BACK,
+                Player.COMMAND_SEEK_FORWARD,
+                *previous,
+                *next,
+            )
+            return b.build()
+        }
         if (hasPrevious) b.addAll(*previous) else b.removeAll(*previous)
         if (hasNext) b.addAll(*next) else b.removeAll(*next)
         return b.build()
+    }
+
+    private fun prepareLive(playWhenReady: Boolean) {
+        val url = liveCandidates.getOrNull(urlAttempt)
+        if (url == null) {
+            phase = PlayerPhase.Error("没有可用的播放地址")
+            return
+        }
+        val p = ensurePlayer()
+        val source = buildLiveMediaSource(dataSourceFactory, metadataItem(url), url)
+        if (phase is PlayerPhase.Error) phase = PlayerPhase.Loading
+        p.setMediaSource(source)
+        p.playWhenReady = playWhenReady
+        p.prepare()
+        seekGeneration++
     }
 
     private fun reprepare() {
@@ -1281,6 +1482,7 @@ internal class PiliPlayerController(
 
     private fun onPlayingChanged(playing: Boolean) {
         heartbeatJob?.cancel()
+        if (isLive) return
         if (playing) {
             heartbeatJob = scope.launch {
                 while (isActive) {
@@ -1294,7 +1496,7 @@ internal class PiliPlayerController(
     }
 
     private fun heartbeat(playedSeconds: Long, force: Boolean = false) {
-        if (preview) return
+        if (preview || isLive) return
         val t = target ?: return
         if (!force && phase !is PlayerPhase.Ready) return
         if (!BiliClient.isLoggedIn || AppSettings.pauseHistory.value) return

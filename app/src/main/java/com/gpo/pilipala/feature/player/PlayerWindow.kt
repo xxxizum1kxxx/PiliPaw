@@ -135,20 +135,28 @@ internal object PipSignals {
  * [rememberLargeScreenFullscreen] (try a real rotation, else turn the picture).
  */
 @Composable
-internal fun FullscreenWindowEffect(activity: Activity?, fullscreen: Boolean, lockLandscape: Boolean) {
-    DisposableEffect(activity, fullscreen, lockLandscape) {
+internal fun FullscreenWindowEffect(
+    activity: Activity?,
+    fullscreen: Boolean,
+    lockLandscape: Boolean,
+    lockPortrait: Boolean = false,
+) {
+    DisposableEffect(activity, fullscreen, lockLandscape, lockPortrait) {
         if (activity == null || !fullscreen) return@DisposableEffect onDispose { }
         val window = activity.window
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         val previousOrientation = activity.requestedOrientation
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
+        val lock = lockLandscape || lockPortrait
         if (lockLandscape) {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else if (lockPortrait) {
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         }
         onDispose {
             controller.show(WindowInsetsCompat.Type.systemBars())
-            if (lockLandscape) activity.requestedOrientation = previousOrientation
+            if (lock) activity.requestedOrientation = previousOrientation
         }
     }
 }

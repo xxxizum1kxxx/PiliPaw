@@ -81,8 +81,8 @@ import com.gpo.pilipala.feature.home.RcmdTitleBlockRules
 import com.gpo.pilipala.feature.home.RcmdTitleBlockSheet
 import com.gpo.pilipala.feature.home.RcmdTitleRules
 import com.gpo.pilipala.feature.home.RcmdWebDisplayCount
-import com.gpo.pilipala.feature.live.LiveDefaultQn
-import com.gpo.pilipala.feature.live.LiveQnNames
+import com.gpo.pilipala.feature.player.LiveDefaultQn
+import com.gpo.pilipala.feature.player.LiveQnNames
 import com.gpo.pilipala.feature.player.DanmakuBlockLevel
 import com.gpo.pilipala.feature.player.DanmakuBlockRules
 import com.gpo.pilipala.feature.player.DanmakuBlockRulesSheet

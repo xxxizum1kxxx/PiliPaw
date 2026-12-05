@@ -593,13 +593,13 @@ private fun currentPlaying(): Playing? {
         return Playing(
             title = room.info?.title.orEmpty(),
             cover = Images.normalize(room.info?.cover),
-            isPlaying = room.isPlaying,
+            isPlaying = room.playerState.isPlaying,
             progress = 0f,
-            toggle = { room.togglePlay() },
+            toggle = { room.playerState.togglePlay() },
             seekBy = {},
             open = { BiliLinks.open(route) },
             close = { LiveKeeper.close() },
-            player = room.player,
+            player = room.playerState.player,
             route = route,
             live = true,
         )

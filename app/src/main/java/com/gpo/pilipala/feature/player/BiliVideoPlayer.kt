@@ -34,6 +34,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import com.gpo.pilipala.ui.theme.ContinuousRoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -145,7 +148,11 @@ data class PlayTarget(
     val startPositionMs: Long = 0,
     /** Back on a page left paused: load where it was and stay paused, whatever 自动播放 says. */
     val startPaused: Boolean = false,
-)
+    val roomId: Long = 0,
+    val liveOffline: Boolean = false,
+) {
+    val isLive: Boolean get() = roomId > 0L
+}
 
 /**
  * Hoisted player handle shared with the detail page (seek from a reply
@@ -220,6 +227,53 @@ fun BiliVideoPlayer(
     onCompleted: () -> Unit = {},
     chrome: PlayerChrome = PlayerChrome.Full,
     onDoubleTap: ((Offset) -> Unit)? = null,
+) = BiliVideoPlayerImpl(
+    target = target,
+    state = state,
+    fullscreen = fullscreen,
+    onFullscreenChange = onFullscreenChange,
+    onBack = onBack,
+    modifier = modifier,
+    onCompleted = onCompleted,
+    chrome = chrome,
+    onDoubleTap = onDoubleTap,
+    danmakuOverlay = null,
+)
+
+@Composable
+internal fun BiliLivePlayer(
+    target: PlayTarget?,
+    state: BiliPlayerState,
+    fullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    danmakuOverlay: @Composable (big: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) = BiliVideoPlayerImpl(
+    target = target,
+    state = state,
+    fullscreen = fullscreen,
+    onFullscreenChange = onFullscreenChange,
+    onBack = onBack,
+    modifier = modifier,
+    onCompleted = {},
+    chrome = PlayerChrome.Full,
+    onDoubleTap = null,
+    danmakuOverlay = danmakuOverlay,
+)
+
+@Composable
+private fun BiliVideoPlayerImpl(
+    target: PlayTarget?,
+    state: BiliPlayerState,
+    fullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    onCompleted: () -> Unit = {},
+    chrome: PlayerChrome = PlayerChrome.Full,
+    onDoubleTap: ((Offset) -> Unit)? = null,
+    danmakuOverlay: (@Composable (big: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val ctrl: PiliPlayerController = (state as? PiliPlayerController) ?: run {
@@ -257,9 +311,9 @@ fun BiliVideoPlayer(
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
                     val inPipNow = activity?.isInPictureInPictureMode == true
-                    // 仅听声音 is listening: it carries on in the background whatever 后台播放 says.
-                    if (!AppSettings.backgroundPlay.value && !ctrl.audioOnly && !inPipNow && ctrl.isPlaying) {
-                        ctrl.pause()
+                    // 仅听声音 / 熄屏播放 keep going in the background whatever 后台播放 says.
+                    if (!AppSettings.backgroundPlay.value && !ctrl.audioOnly && !ctrl.screenOffListen && !inPipNow && ctrl.isPlaying) {
+                        ctrl.pauseForLifecycle()
                         resumeOnReturn = true
                     }
                 }
@@ -275,7 +329,7 @@ fun BiliVideoPlayer(
                     if (latestInPip) {
                         // The PiP window was dismissed.
                         ctrl.pause()
-                    } else if (AppSettings.backgroundPlay.value || ctrl.audioOnly) {
+                    } else if (AppSettings.backgroundPlay.value || ctrl.audioOnly || ctrl.screenOffListen) {
                         ctrl.setBackground(true)
                     }
                 }
@@ -287,7 +341,7 @@ fun BiliVideoPlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    KeepScreenOnEffect(ctrl.isPlaying)
+    KeepScreenOnEffect(ctrl.isPlaying && !ctrl.screenOffListen)
     SystemBrightnessSyncEffect(activity)
 
     // ── PiP: force fullscreen layout while in the PiP window; auto-enter if enabled.
@@ -372,6 +426,7 @@ fun BiliVideoPlayer(
         activity = activity,
         fullscreen = fullscreen && !ctrl.pipForcedFullscreen,
         lockLandscape = phone && fullscreen && !portraitVideo && !inPip && !ctrl.pipForcedFullscreen && !ctrl.fullscreenByRotation,
+        lockPortrait = phone && fullscreen && portraitVideo && !inPip && !ctrl.pipForcedFullscreen && !ctrl.fullscreenByRotation,
     )
     val windowPortrait = configuration.screenHeightDp > configuration.screenWidthDp
     val multiWindow = remember(configuration) { activity?.isInMultiWindowMode == true }
@@ -487,7 +542,7 @@ fun BiliVideoPlayer(
         }
     }
     // Never carry a previous video's or pre-audio-only bridge frame onto a new stream or lyrics pane.
-    LaunchedEffect(target?.bvid, target?.cid, target?.epId, ctrl.audioOnly) {
+    LaunchedEffect(target?.bvid, target?.cid, target?.epId, target?.roomId, ctrl.audioOnly) {
         bridgeCopyJob[0]?.cancel()
         bridgeCopyJob[0] = null
         if (pipBridge != null) {
@@ -537,7 +592,7 @@ fun BiliVideoPlayer(
     var lastLandscape by remember { mutableStateOf(landscape) }
     LaunchedEffect(landscape) {
         if (landscape != lastLandscape && phone && autoFs && !latestInPip && !ctrl.pipForcedFullscreen) {
-            if (landscape && !latestFullscreen && ctrl.videoAspect >= 1f && target != null) {
+            if (landscape && !latestFullscreen && ctrl.videoAspect >= 1f && target != null && !target.liveOffline) {
                 ctrl.fullscreenByRotation = true
                 latestFullscreenChange(true)
             } else if (!landscape && latestFullscreen && ctrl.fullscreenByRotation) {
@@ -617,6 +672,19 @@ fun BiliVideoPlayer(
         delay(PipEnteringTimeoutMs)
         if (!latestInPip && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) PipSignals.entering = false
     }
+    // The controls fade with the finger while the picture flies home and stay invisible from
+    // the release until it rests (the commit raises snapChrome before the progress drops to 0,
+    // and settle is already at 1 by then, so no frame shows them back at full strength).
+    val chromeAlpha: () -> Float = remember(back) {
+        {
+            val g = back.progress.value
+            when {
+                back.snapChrome || back.landing -> 0f
+                g > 0f -> (1f - 3f * g).coerceIn(0f, 1f)
+                else -> 1f
+            }
+        }
+    }
     // One spring drives the strip under the picture, the bars and the fullscreen picture card.
     // Into PiP it snaps: the system is already flying the picture, the chrome must not ride along.
     val revealState = animateFloatAsState(
@@ -625,7 +693,9 @@ fun BiliVideoPlayer(
         label = "chromeReveal",
     )
     val reveal: () -> Float = remember(revealState) { { revealState.value } }
-    val hairline: () -> Float = remember(revealState, swipeEnter) { { (1f - revealState.value.coerceIn(0f, 1f)) * swipeEnter.chromeAlpha() } }
+    val hairline: () -> Float = remember(revealState, swipeEnter, chromeAlpha) {
+        { (1f - revealState.value.coerceIn(0f, 1f)) * swipeEnter.chromeAlpha() * chromeAlpha() }
+    }
     val revealing by remember(revealState) { derivedStateOf { revealState.value > 0.004f && !back.landing } }
     // Fullscreen bands the shrunken picture leaves free (shorter on a phone held sideways).
     val frameHeightDp = if (turned) configuration.screenWidthDp else configuration.screenHeightDp
@@ -636,7 +706,7 @@ fun BiliVideoPlayer(
     val phase = ctrl.phase
     // 仅听声音 shows the subtitles as lyrics where the picture was (not in the PiP window).
     val lyricsShown = ctrl.audioOnly && !inPip && !pipEntering && target != null
-    val showCover = target == null || (!settled && !liveFlight) || (!ctrl.firstFrameRendered && phase !is PlayerPhase.Error)
+    val showCover = target == null || (!settled && !liveFlight) || (!ctrl.firstFrameRendered && phase !is PlayerPhase.Error) || phase is PlayerPhase.Offline
     SwipeEnterFullscreenEffect(
         state = swipeEnter,
         enabled = inline && !inPip && !pipEntering && !lyricsShown && !landing,
@@ -680,7 +750,7 @@ fun BiliVideoPlayer(
     val shotBox = remember { arrayOfNulls<Rect>(1) }
     val flashSpec = YoinMotion.slowEffectsSpec<Float>()
     val kickSpec = YoinMotion.fastSpatialSpec<Float>(YoinMotionRole.Expressive)
-    val canShot = target != null && !ctrl.audioOnly && ctrl.firstFrameRendered && !inPip
+    val canShot = target != null && !ctrl.audioOnly && ctrl.firstFrameRendered && !inPip && phase !is PlayerPhase.Offline
     val takeShot: () -> Unit = {
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
         pipScope.launch {
@@ -736,24 +806,10 @@ fun BiliVideoPlayer(
     val pictureRadius = remember(pictureShape, density) {
         (pictureShape as? CornerBasedShape)?.topStart?.toPx(Size(1600f, 900f), density) ?: 0f
     }
-    // The controls fade with the finger while the picture flies home and stay invisible from
-    // the release until it rests (the commit raises snapChrome before the progress drops to 0,
-    // and settle is already at 1 by then, so no frame shows them back at full strength).
-    val chromeAlpha: () -> Float = remember(back) {
-        {
-            val g = back.progress.value
-            when {
-                back.snapChrome || back.landing -> 0f
-                g > 0f -> (1f - 3f * g).coerceIn(0f, 1f)
-                else -> 1f
-            }
-        }
-    }
     Box(
         modifier
             // Landing from where the finger let go, the picture flies over the page around it.
             .then(if (landing) Modifier.zIndex(1f) else Modifier.clipToBounds())
-            .then(if (fill) Modifier.background(Color.Black) else Modifier)
             .onGloballyPositioned { yInWindow = it.positionInWindow().y },
     ) {
         PlayerChromeTheme {
@@ -790,6 +846,7 @@ fun BiliVideoPlayer(
                     .fullscreenBackFrame(back, frameSpec)
                     .frameTurn(turned, fill) { turnAngle.value }
                     .fullscreenBackClip(back, frameSpec)
+                    .then(if (fill) Modifier.background(Color.Black) else Modifier)
                     .onPlaced { ui.frame = it },
                 picture = {
                     Box(
@@ -889,14 +946,14 @@ fun BiliVideoPlayer(
                             }
                         }
                         SwipeEnterEdgeScrim(swipeEnter, Modifier.fillMaxSize())
-                        if (!inPip && !pipEntering && !lyricsShown) {
-                            DanmakuLayer(ctrl = ctrl, big = fullscreen)
+                        if (!inPip && !pipEntering && !lyricsShown && phase !is PlayerPhase.Offline) {
+                            danmakuOverlay?.invoke(fullscreen) ?: DanmakuLayer(ctrl = ctrl, big = fullscreen)
                         }
                         // Nothing covers the picture any more, so subtitles stay put.
                         if (!lyricsShown) {
                             SubtitleOverlay(ctrl = ctrl, controlsVisible = false, big = fullscreen, minimal = !full)
                         }
-                        if (controls) {
+                        if (controls && !ctrl.isLive) {
                             // The hairline sits on the picture's own bottom edge (inside any letterbox).
                             val aspect = pictureAspect().takeIf { it.isFinite() && it > 0f } ?: (16f / 9f)
                             Box(
@@ -988,7 +1045,7 @@ fun BiliVideoPlayer(
                 strip = {
                     // Audio-only: the lyrics pane docks its own transport and seek bar, so the
                     // strip (a second seek bar) stays away; the corners still come up.
-                    if (controls && revealing && !lyricsShown) {
+                    if (controls && revealing && !lyricsShown && phase !is PlayerPhase.Offline) {
                         if (inline) {
                             InlineStrip(
                                 ctrl = ctrl,
@@ -1025,6 +1082,7 @@ fun BiliVideoPlayer(
                                 if (inline) {
                                     InlineCorners(
                                         actions = actions,
+                                        isLive = ctrl.isLive,
                                         canPip = canPip && activity != null,
                                         topInset = topInset,
                                         reveal = reveal,
@@ -1300,17 +1358,32 @@ private fun CoverLoading(ctrl: PiliPlayerController, cover: String, big: Boolean
             )
         }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
-        val waitingForUser = ctrl.phase is PlayerPhase.Ready && !ctrl.playWhenReady && !ctrl.isBuffering
-        // 仅听声音 (play queue): the cover stays up while only the sound plays.
-        val listening = ctrl.audioOnly && ctrl.phase is PlayerPhase.Ready && !ctrl.isBuffering
-        val loading = !waitingForUser && !listening && ctrl.phase !is PlayerPhase.Error
-        AnimatedVisibility(
-            visible = loading,
-            enter = fadeIn(YoinMotion.defaultEffectsSpec()) + scaleIn(YoinMotion.defaultSpatialSpec(), initialScale = 0.8f),
-            exit = fadeOut(YoinMotion.fastEffectsSpec()) + scaleOut(YoinMotion.fastSpatialSpec(), targetScale = 0.8f),
-            modifier = Modifier.align(Alignment.Center),
-        ) {
-            ContainedLoadingIndicator(Modifier.size(if (big) 72.dp else 56.dp))
+        val offline = ctrl.phase as? PlayerPhase.Offline
+        if (offline != null) {
+            Text(
+                offline.label,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(ContinuousRoundedCornerShape(12.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+            )
+        } else {
+            val waitingForUser = ctrl.phase is PlayerPhase.Ready && !ctrl.playWhenReady && !ctrl.isBuffering
+            // 仅听声音 (play queue): the cover stays up while only the sound plays.
+            val listening = ctrl.audioOnly && ctrl.phase is PlayerPhase.Ready && !ctrl.isBuffering
+            val loading = !waitingForUser && !listening && ctrl.phase !is PlayerPhase.Error
+            AnimatedVisibility(
+                visible = loading,
+                enter = fadeIn(YoinMotion.defaultEffectsSpec()) + scaleIn(YoinMotion.defaultSpatialSpec(), initialScale = 0.8f),
+                exit = fadeOut(YoinMotion.fastEffectsSpec()) + scaleOut(YoinMotion.fastSpatialSpec(), targetScale = 0.8f),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                ContainedLoadingIndicator(Modifier.size(if (big) 72.dp else 56.dp))
+            }
         }
     }
 }

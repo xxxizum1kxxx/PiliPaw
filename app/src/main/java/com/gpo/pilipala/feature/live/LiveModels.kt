@@ -26,9 +26,6 @@ internal data class LiveRoomInfo(
     val news: String = "",
 )
 
-@Immutable
-internal data class LiveQn(val qn: Int, val desc: String)
-
 internal enum class LiveChatKind { Chat, SuperChat, Gift, Guard, System }
 
 /** An image emote: inline `[emoji]` or a whole-message sticker. */
@@ -75,17 +72,6 @@ internal data class LiveChat(
     /** Gifts with the same combo merge into one row. */
     val comboKey: String = "",
     val guardLevel: Int = 0,
-)
-
-internal val LiveQnNames = mapOf(
-    30000 to "杜比",
-    20000 to "4K",
-    15000 to "2K",
-    10000 to "原画",
-    400 to "蓝光",
-    250 to "超清",
-    150 to "高清",
-    80 to "流畅",
 )
 
 internal fun guardName(level: Int): String = when (level) {

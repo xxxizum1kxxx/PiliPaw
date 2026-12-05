@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -418,21 +419,23 @@ fun OfflinePlayerScreen(route: Route.OfflinePlayer) {
     val dark = LocalPiliDark.current
     LightBarIcons(enabled = fullscreen || !expanded || dark, status = true)
 
-    val player: @Composable (Modifier) -> Unit = { m ->
-        BiliVideoPlayer(
-            target = target,
-            state = state,
-            fullscreen = fullscreen,
-            onFullscreenChange = { fullscreen = it },
-            onBack = { if (fullscreen) fullscreen = false else nav.pop() },
-            modifier = m,
-        )
+    val player: @Composable (Modifier) -> Unit = remember(target, state) {
+        movableContentOf { m: Modifier ->
+            BiliVideoPlayer(
+                target = target,
+                state = state,
+                fullscreen = fullscreen,
+                onFullscreenChange = { fullscreen = it },
+                onBack = { if (fullscreen) fullscreen = false else nav.pop() },
+                modifier = m,
+            )
+        }
     }
 
     CoverTheme(item?.cover) {
-        ExpressivePageBackground(Modifier.fillMaxSize(), belowPlayer = !expanded, animated = !fullscreen) {
+        ExpressivePageBackground(Modifier.fillMaxSize(), belowPlayer = !expanded && !fullscreen, animated = !fullscreen) {
             when {
-                fullscreen -> Box(Modifier.fillMaxSize().background(Color.Black)) { player(Modifier.fillMaxSize()) }
+                fullscreen -> player(Modifier.fillMaxSize())
                 expanded -> Row(
                     Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),

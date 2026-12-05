@@ -132,11 +132,9 @@ internal fun DetailScaffold(
     StatusBarIcons(light = fullscreen || !twoPane || dark)
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    ExpressivePageBackground(Modifier.fillMaxSize(), belowPlayer = !twoPane, animated = !fullscreen) {
+    ExpressivePageBackground(Modifier.fillMaxSize(), belowPlayer = !twoPane && !fullscreen, animated = !fullscreen) {
         when {
-            fullscreen -> Box(Modifier.fillMaxSize().background(Color.Black)) {
-                player(Modifier.fillMaxSize())
-            }
+            fullscreen -> player(Modifier.fillMaxSize())
 
             twoPane -> {
                 val cfg = LocalConfiguration.current
