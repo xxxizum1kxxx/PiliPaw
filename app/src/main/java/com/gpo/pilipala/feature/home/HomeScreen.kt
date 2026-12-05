@@ -301,8 +301,13 @@ private fun HomeHeader(
                 onCollapse = { onMenuOpenChange(false) },
             ) {
                 HeaderAvatar(user) {
-                    haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
-                    if (menuOpen) nav.push(Route.MyHome) else onMenuOpenChange(true)
+                    if (!menuOpen) {
+                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        onMenuOpenChange(true)
+                    } else if (progress > 0.5f) {
+                        haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                        nav.push(Route.MyHome)
+                    }
                 }
             }
             Spacer(Modifier.width(lerp(4.dp, 8.dp, p)))
