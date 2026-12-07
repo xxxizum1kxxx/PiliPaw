@@ -242,4 +242,64 @@ class FeedPagerPrependTest {
         assertEquals(listOf("s1", "s2", "s3", "s4"), result.items)
         assertEquals(setOf(0, 1, 2, 3), result.compactIndices)
     }
+
+    @Test
+    fun prependScrollHandledSeqConsumesEachPrependOnceAndResetsCleanly() = runBlocking {
+        var batch = 0
+        val pager = FeedPager<String>(
+            scope = this,
+            key = { it },
+            prependLoader = {
+                batch++
+                Page(listOf("n$batch"), hasMore = true, nextCursor = "p1")
+            },
+            loader = { Page(listOf("o1", "o2"), hasMore = true, nextCursor = "p2") },
+        )
+
+        suspend fun settle() {
+            withTimeout(5_000) {
+                do {
+                    delay(15)
+                } while (pager.initialLoading || pager.refreshing || pager.loadingMore)
+            }
+        }
+
+        pager.refresh()
+        settle()
+        assertEquals(0, pager.prependSeq)
+        assertEquals(0, pager.handledPrependSeq)
+
+        // First prepend increments prependSeq to 1 (> handledPrependSeq 0)
+        pager.refresh(prepend = true)
+        settle()
+        assertEquals(1, pager.prependSeq)
+        assertEquals(0, pager.handledPrependSeq)
+        assertTrue(pager.prependSeq > pager.handledPrependSeq)
+
+        // After PagedGrid scrolls to top, marking seq=1 prevents re-entry replay
+        pager.markPrependScrollHandled(pager.prependSeq)
+        assertEquals(1, pager.handledPrependSeq)
+
+        // Second prepend increments prependSeq to 2 (> handledPrependSeq 1)
+        pager.refresh(prepend = true)
+        settle()
+        assertEquals(2, pager.prependSeq)
+        assertEquals(1, pager.handledPrependSeq)
+
+        // A stale/smaller seq does not regress handledPrependSeq
+        pager.markPrependScrollHandled(2)
+        pager.markPrependScrollHandled(1)
+        assertEquals(2, pager.handledPrependSeq)
+
+        // Third prepend leaves seq=3 unconsumed; a non-prepend reset catches handledPrependSeq up
+        pager.refresh(prepend = true)
+        settle()
+        assertEquals(3, pager.prependSeq)
+        assertEquals(2, pager.handledPrependSeq)
+
+        pager.refresh(prepend = false)
+        settle()
+        assertEquals(3, pager.prependSeq)
+        assertEquals(3, pager.handledPrependSeq)
+    }
 }

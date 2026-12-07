@@ -44,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -131,7 +132,7 @@ fun HomeScreen() {
     val rcmdState = rememberLazyGridState()
     val hotState = rememberLazyGridState()
     val bangumiState = rememberLazyGridState()
-    val feedStates = remember { mutableMapOf<String, LazyGridState>() }
+    val feedStates = rememberSaveable(saver = FeedGridStatesSaver) { mutableMapOf() }
 
     // A settled page names the selected tab.
     LaunchedEffect(pagerState) {
@@ -139,6 +140,8 @@ fun HomeScreen() {
     }
     // The tab list changed: follow the selected tab to its new index, or step left when it is gone.
     LaunchedEffect(tabs) {
+        val activeFeedKeys = tabs.mapNotNullTo(HashSet()) { if (it.feedId != null) it.key else null }
+        feedStates.keys.retainAll(activeFeedKeys)
         val index = tabs.indexOfFirst { it.key == selectedKey }
         if (index >= 0) {
             if (index != pagerState.currentPage) pagerState.scrollToPage(index)
@@ -386,3 +389,29 @@ private fun HeaderAvatar(user: UserInfo?, onClick: () -> Unit) {
         }
     }
 }
+
+private val FeedGridStatesSaver = listSaver<MutableMap<String, LazyGridState>, Any>(
+    save = { map ->
+        buildList(map.size * 3) {
+            for ((key, state) in map) {
+                add(key)
+                add(state.firstVisibleItemIndex)
+                add(state.firstVisibleItemScrollOffset)
+            }
+        }
+    },
+    restore = { flat ->
+        mutableMapOf<String, LazyGridState>().apply {
+            var i = 0
+            while (i + 2 < flat.size) {
+                val key = flat[i] as? String
+                val index = flat[i + 1] as? Int
+                val offset = flat[i + 2] as? Int
+                if (key != null && index != null && offset != null) {
+                    put(key, LazyGridState(index, offset))
+                }
+                i += 3
+            }
+        }
+    },
+)

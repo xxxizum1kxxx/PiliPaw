@@ -164,6 +164,14 @@ internal class FeedPager<T>(
     var prependSeq by mutableIntStateOf(0)
         private set
 
+    /** Highest [prependSeq] whose scroll-to-top has already been applied. */
+    var handledPrependSeq: Int = 0
+        private set
+
+    fun markPrependScrollHandled(seq: Int) {
+        if (seq > handledPrependSeq) handledPrependSeq = seq
+    }
+
     /** Bumps after every load-more so a still-visible footer asks again. */
     var version by mutableIntStateOf(0)
         private set
@@ -203,6 +211,7 @@ internal class FeedPager<T>(
                     val page = withContext(Dispatchers.Default) { loader(null) }
                     items = page.items.distinctBy(key)
                     lastSeenAnchorKey = null
+                    handledPrependSeq = prependSeq
                     hasMore = page.hasMore
                     cursor = page.nextCursor
                     emptyStreak = 0
@@ -323,8 +332,12 @@ internal fun <T> PagedGrid(
 ) {
     val toast = rememberToast()
     LaunchedEffect(pager) { pager.messages.collect { toast(it) } }
-    LaunchedEffect(pager.prependSeq) {
-        if (pager.prependSeq > 0) state.scrollToItem(0)
+    LaunchedEffect(pager, pager.prependSeq) {
+        val seq = pager.prependSeq
+        if (seq > pager.handledPrependSeq) {
+            state.scrollToItem(0)
+            pager.markPrependScrollHandled(seq)
+        }
     }
     if (reselect != null) ReselectEffect(reselect, state, headerBehavior, onRefresh)
     val phase = when {
