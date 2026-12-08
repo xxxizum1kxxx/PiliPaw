@@ -26,9 +26,9 @@ import androidx.core.view.WindowCompat
  */
 val SheetInsets: @Composable () -> WindowInsets = { WindowInsets(0) }
 
-/** The navigation bar's height. */
+/** The navigation bar / mandatory gesture bar's height. */
 @Composable
-fun sheetNavBottom(): Dp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+fun sheetNavBottom(): Dp = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
 
 /** Bottom padding for a sheet's content: [extra] plus the navigation bar. */
 @Composable

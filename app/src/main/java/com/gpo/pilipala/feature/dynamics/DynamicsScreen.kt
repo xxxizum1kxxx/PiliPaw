@@ -267,7 +267,7 @@ private fun GuestState() {
 private fun DynamicsFeed(vm: DynamicsViewModel, onPostLanded: () -> Unit) {
     val pager = vm.pager
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val bottom = LocalBottomBarInset.current + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottom = LocalBottomBarInset.current + com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     val gridState = rememberLazyStaggeredGridState()
     // Tapping 动态 again: back to the top, or refresh when already there.
     val reselect = LocalTabReselect.current

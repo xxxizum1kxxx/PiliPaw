@@ -56,7 +56,7 @@ internal class MemberArchiveViewModel(val mid: Long) : ViewModel() {
 fun MemberArchiveScreen(route: Route.MemberArchive) {
     val vm = viewModel { MemberArchiveViewModel(route.mid) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     val listState = rememberLazyGridState()
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),

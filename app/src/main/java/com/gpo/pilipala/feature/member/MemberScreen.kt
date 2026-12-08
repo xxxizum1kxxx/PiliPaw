@@ -351,7 +351,7 @@ private fun MemberContent(vm: MemberViewModel) {
     val clipboard = LocalClipboard.current
     val wide = widthClass() == WidthClass.Expanded
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     val barHeight = 64.dp
     val pinnedTop = statusTop + barHeight
 

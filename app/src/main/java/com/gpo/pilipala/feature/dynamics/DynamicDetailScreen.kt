@@ -71,7 +71,7 @@ internal class DynamicDetailViewModel(private val id: String) : ViewModel() {
 fun DynamicDetailScreen(route: Route.DynamicDetail) {
     val vm: DynamicDetailViewModel = viewModel(key = "dyn_detail_${route.id}") { DynamicDetailViewModel(route.id) }
     val context = LocalContext.current
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
 
     val fadeInSpec = YoinMotion.defaultEffectsSpec<Float>()
     val fadeOutSpec = YoinMotion.fastEffectsSpec<Float>()

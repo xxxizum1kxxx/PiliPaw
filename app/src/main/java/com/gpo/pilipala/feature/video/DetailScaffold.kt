@@ -131,7 +131,7 @@ internal fun DetailScaffold(
     val dark = LocalPiliDark.current
     StatusBarIcons(light = fullscreen || !twoPane || dark)
 
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     ExpressivePageBackground(Modifier.fillMaxSize(), belowPlayer = !twoPane && !fullscreen, animated = !fullscreen) {
         when {
             fullscreen -> player(Modifier.fillMaxSize())

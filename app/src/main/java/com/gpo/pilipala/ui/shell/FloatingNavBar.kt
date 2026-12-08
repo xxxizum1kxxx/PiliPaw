@@ -21,14 +21,19 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -55,6 +60,7 @@ import com.gpo.pilipala.ui.components.WidthClass
 import com.gpo.pilipala.ui.components.seam.seamBarSource
 import com.gpo.pilipala.ui.components.widthClass
 import com.gpo.pilipala.ui.theme.YoinMotion
+import com.gpo.pilipala.ui.theme.bottomGestureBarInset
 
 data class NavTab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector)
 
@@ -93,12 +99,14 @@ fun FloatingNavBar(
     val rowHeight = if (compact) 68.dp else 60.dp
     val buttonHeight = if (compact) 48.dp else 44.dp
     val haptics = LocalHapticFeedback.current
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val bottomClearance = maxOf(navBottom + (if (compact) 8.dp else 24.dp), bottomGestureBarInset())
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp)
-            .padding(top = 8.dp, bottom = if (compact) 8.dp else 24.dp)
+            .padding(top = 8.dp, bottom = bottomClearance)
             .wrapContentWidth(Alignment.CenterHorizontally)
             .widthIn(max = if (compact) 480.dp else 600.dp),
     ) {

@@ -153,7 +153,7 @@ fun MineScreen(asPage: Boolean = false) {
     }
     val width = widthClass()
     val bottom = LocalBottomBarInset.current +
-        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+        com.gpo.pilipala.ui.theme.bottomGestureBarInset() + 24.dp
 
     // The page scrolls up under the status bar and sinks under its tide line there
     // (the clock never sits on bare content); graphics dot in the floating bar's field.

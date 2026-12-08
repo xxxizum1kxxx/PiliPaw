@@ -47,7 +47,7 @@ fun MemberArticleScreen(route: Route.MemberArticle) {
     val vm = viewModel { MemberArticleViewModel(route.mid) }
     val pager = vm.pager
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     val gridState = rememberLazyGridState()
     LoadMoreEffect(gridState) { pager.loadMore() }
     Scaffold(

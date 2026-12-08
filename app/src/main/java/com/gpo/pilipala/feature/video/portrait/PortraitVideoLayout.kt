@@ -182,7 +182,7 @@ internal fun PortraitVideoLayout(
     LaunchedEffect(reveal) { reveal.animateTo(1f, revealSpec) }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     val callbacks = remember(gate, onCoin, onFav, onTriple, onFollow, onCollapse) {
         PortraitCallbacks(
             gate = gate,
@@ -355,7 +355,7 @@ private fun RoundButton(icon: ImageVector, description: String, onClick: () -> U
 /** Compact / Medium: comments in a sheet at ~70% of the height, in the page's own theme. */
 @Composable
 private fun CommentsSheet(aid: Long, count: Long, onSeek: (Long) -> Unit, onDismiss: () -> Unit) {
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

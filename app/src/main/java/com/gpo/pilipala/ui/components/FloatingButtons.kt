@@ -99,7 +99,7 @@ fun PiliFab(
 /** Standard bottom-end inset for a FAB placed inside a MainShell tab Box. */
 @Composable
 fun Modifier.mainTabFabPadding(end: Dp = defaultMainTabEndMargin()): Modifier {
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     return padding(end = end, bottom = LocalBottomBarInset.current + navBottom + 12.dp)
 }
 

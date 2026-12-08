@@ -67,7 +67,7 @@ internal class MemberSeasonsViewModel(val mid: Long, val id: Long, val category:
 fun MemberSeasonsScreen(route: Route.MemberSeasons) {
     val vm = viewModel { MemberSeasonsViewModel(route.mid, route.seasonId, route.category) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     val haptics = LocalHapticFeedback.current
     val flip by animateFloatAsState(if (vm.reverse) 180f else 0f, YoinMotion.defaultSpatialSpec(), label = "sort")
     Scaffold(

@@ -153,6 +153,11 @@ class MainActivity : ComponentActivity() {
                 AppRoot()
                 // 继续播放's bar, above every page.
                 PiliTheme { com.gpo.pilipala.feature.sources.MiniBarHost() }
+                // Shield edge-to-edge cards beneath the bottom gesture handle (导航小白条) from
+                // receiving touches or 400ms long-presses while Circle to Search / system gestures run.
+                com.gpo.pilipala.ui.theme.NavigationBarTouchGuard(
+                    androidx.compose.ui.Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
     }

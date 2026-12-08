@@ -156,7 +156,7 @@ fun DownloadsScreen() {
         title = "离线缓存",
         subtitle = if (items.isNotEmpty()) "${items.size}个视频" else null,
     ) { padding ->
-        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
         val dir = LocalLayoutDirection.current
         val listPadding = PaddingValues(
             start = padding.calculateStartPadding(dir),

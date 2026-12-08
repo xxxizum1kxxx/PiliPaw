@@ -34,7 +34,7 @@ internal class MemberRecentViewModel(load: suspend () -> List<VideoItem>) : View
 @Composable
 internal fun MemberRecentList(title: String, emptyLabel: String, vm: MemberRecentViewModel) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     Scaffold(
         modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = MaterialTheme.colorScheme.surface,

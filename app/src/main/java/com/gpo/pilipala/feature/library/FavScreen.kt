@@ -423,7 +423,7 @@ private fun FavTabBody(
     ) {
         val margin = mainTabHorizontalMargin(maxWidth)
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
         val bottom = LocalBottomBarInset.current + navBottom
         val showMineShortcut = !useSideRail()
 

@@ -580,7 +580,7 @@ private fun ResultGrid(vm: SearchTabViewModel) {
         else -> 12.dp
     }
     val hSpace = if (vm.tab == SearchTab.User || vm.tab == SearchTab.Article) 4.dp else 12.dp
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
 
     LazyVerticalGrid(
         columns = columns,

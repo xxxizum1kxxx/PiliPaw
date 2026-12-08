@@ -12,13 +12,15 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material3.AlertDialog
@@ -379,7 +381,7 @@ internal fun DockFlightEffect(live: Boolean = false, enabled: () -> Boolean) {
     val nav = com.gpo.pilipala.navigation.LocalNavigator.current
     val density = LocalDensity.current
     val window = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
-    val navBottom = WindowInsets.navigationBars.getBottom(density)
+    val navBottom = with(density) { com.gpo.pilipala.ui.theme.bottomGestureBarInset().roundToPx() }
     val tablet = widthClass() != WidthClass.Compact
     val metrics by rememberUpdatedState(Triple(window.width.toFloat(), (window.height - navBottom).toFloat(), tablet))
     val rail by rememberUpdatedState(railSpot(window.width.toFloat()))
@@ -975,7 +977,13 @@ fun MiniBarHost() {
     val latest by rememberUpdatedState(p)
     val aspect = rememberVideoAspect(p.player)
 
-    BoxWithConstraints(Modifier.fillMaxSize().navigationBarsPadding()) {
+    val bottomInset = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
+    BoxWithConstraints(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+            .padding(bottom = bottomInset),
+    ) {
         val density = LocalDensity.current
         val tablet = widthClass() != WidthClass.Compact
         val w = constraints.maxWidth.toFloat()

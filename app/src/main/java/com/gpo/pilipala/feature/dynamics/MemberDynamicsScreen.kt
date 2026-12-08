@@ -24,7 +24,7 @@ fun MemberDynamicsScreen(route: Route.MemberDynamics) {
         // The member's own posts carry their name in the author module.
         vm.pager.items.firstOrNull { it.json.author.str("mid") == route.mid.toString() }?.json?.author.str("name")
     }
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val navBottom = com.gpo.pilipala.ui.theme.bottomGestureBarInset()
     Scaffold(
         topBar = { PiliTopBar(if (name.isNullOrEmpty()) "动态" else "${name}的动态") },
         containerColor = MaterialTheme.colorScheme.surface,

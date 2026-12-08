@@ -286,7 +286,7 @@ internal fun LazyGridItemScope.feedItemMotion(): Modifier = Modifier.animateItem
 /** Floating bar + gesture/navigation bar: what a main-tab list must clear at the bottom. */
 @Composable
 internal fun mainTabBottomInset(): Dp =
-    LocalBottomBarInset.current + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    LocalBottomBarInset.current + com.gpo.pilipala.ui.theme.bottomGestureBarInset()
 
 /** Lets a full-span item ignore the grid's horizontal content padding (bleeding rows). */
 internal fun Modifier.bleedHorizontally(padding: Dp): Modifier = layout { measurable, constraints ->

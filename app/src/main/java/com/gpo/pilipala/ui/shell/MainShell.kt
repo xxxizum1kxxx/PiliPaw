@@ -34,9 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.layout
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.asPaddingValues
 import kotlin.math.roundToInt
 import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.feature.dynamics.DynamicsScreen
@@ -221,7 +218,7 @@ fun MainShell() {
                 // rail's strip: it stays open).
                 .then(if (rail) Modifier else Modifier.nestedScroll(com.gpo.pilipala.feature.sources.KeepPlaying.scroll)),
         ) {
-            val railInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp
+            val railInset = 16.dp
             val barInset = if (rail) railInset else floatingBarInset() + if (widthClass() == WidthClass.Compact) com.gpo.pilipala.feature.sources.miniBarInset() else 0.dp
             CompositionLocalProvider(LocalBottomBarInset provides barInset) {
               Box(if (rail) Modifier.railContent() else Modifier.fillMaxSize()) {
