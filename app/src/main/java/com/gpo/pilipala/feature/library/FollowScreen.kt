@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -54,6 +56,7 @@ import com.gpo.pilipala.ui.components.rememberToast
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -65,16 +68,29 @@ internal data class FollowTag(val id: Long?, val name: String, val count: Int)
  * [followsBack]: everyone listed follows the user (their own 粉丝 list), so following one
  * back is 互相关注.
  */
-internal class RelationState(private val followsBack: Boolean = false) {
+internal class RelationState(
+    private val scope: CoroutineScope,
+    private val followsBack: Boolean = false,
+) {
     val overrides = mutableStateMapOf<Long, Boolean>()
     fun isFollowing(u: LibUser): Boolean = overrides[u.mid] ?: (u.attribute == 2 || u.attribute == 6)
 
     /** Following each other: the toggle reads 互相关注 instead of 已关注. */
     fun isMutual(u: LibUser): Boolean = isFollowing(u) && (u.attribute == 6 || followsBack)
 
-    suspend fun toggle(u: LibUser, follow: Boolean) {
-        relationModify(u.mid, if (follow) 1 else 2)
-        overrides[u.mid] = follow
+    // Keep a pending toggle alive when the search grid is replaced by the regular list.
+    fun toggle(u: LibUser, follow: Boolean, toast: (String) -> Unit) {
+        scope.launch {
+            try {
+                relationModify(u.mid, if (follow) 1 else 2)
+                overrides[u.mid] = follow
+                toast(if (follow) "已关注" else "已取消关注")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(e.friendlyMessage())
+            }
+        }
     }
 }
 
@@ -169,7 +185,7 @@ internal class FollowViewModel(val mid: Long) : ViewModel() {
         private set
     val showCommon: Boolean get() = !isOwner && BiliClient.isLoggedIn
     val total: Int get() = all.items.lastOrNull()?.total ?: 0
-    val relation = RelationState()
+    val relation = RelationState(viewModelScope)
     private val pagers = mutableMapOf<Long?, Pager<FollowingRow>>()
 
     init {
@@ -328,9 +344,6 @@ internal fun <T> UserList(
     showMutual: Boolean = false,
     searchResults: Boolean = false,
 ) {
-    val toast = rememberToast()
-    val haptics = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     // A short batch may leave the grid within the load threshold.
     key(if (showCommon || searchResults) pager.items.size else 0) {
@@ -338,64 +351,81 @@ internal fun <T> UserList(
     }
     val emptyIcon = if (searchResults) YoinSymbols.Search else YoinSymbols.Person
     PagerBody(pager, padding, emptyLabel = emptyLabel, emptyIcon = emptyIcon, requireLogin = requireLogin) { listPadding ->
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(RowGridMinCell),
-            state = gridState,
-            modifier = Modifier.librarySeam(gridState, listPadding),
-            contentPadding = listPadding,
-        ) {
-            items(pager.items, key = { userOf(it).mid }) { item ->
-                val u = userOf(item)
-                val toggle = showToggle && BiliClient.isLoggedIn && u.mid != BiliClient.mid
-                UserRow(
-                    u,
-                    modifier = Modifier.animateItem(),
-                    badge = when {
-                        toggle || relation.overrides[u.mid] == false -> null
-                        showCommon && u.isCommon -> "共同关注"
-                        showMutual && u.attribute == 6 -> "互关"
-                        else -> null
-                    },
-                    trailing = if (toggle) {
-                        {
-                            val following = relation.isFollowing(u)
-                            val label = when {
-                                following && relation.isMutual(u) -> "互相关注"
-                                following -> "已关注"
-                                else -> unfollowedLabel
-                            }
-                            ToggleButton(
-                                checked = following,
-                                onCheckedChange = { follow ->
-                                    haptics.performHapticFeedback(if (follow) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                                    scope.launch {
-                                        runCatching { relation.toggle(u, follow) }
-                                            .onSuccess { toast(if (follow) "已关注" else "已取消关注") }
-                                            .onFailure { toast(it.friendlyMessage()) }
-                                    }
-                                },
-                                shapes = ToggleButtonDefaults.shapes(),
-                                colors = ToggleButtonDefaults.toggleButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    checkedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    checkedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            ) {
-                                val fx = YoinMotion.defaultEffectsSpec<Float>()
-                                AnimatedContent(
-                                    targetState = label,
-                                    transitionSpec = { fadeIn(fx) togetherWith fadeOut(fx) },
-                                    label = "relationToggle",
-                                ) { text ->
-                                    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                                }
+        UserGrid(
+            pager.items, gridState, listPadding, relation, userOf, showToggle,
+            unfollowedLabel, showCommon, showMutual,
+        ) { pagerFooter(pager) }
+    }
+}
+
+@Composable
+internal fun <T> UserGrid(
+    rows: List<T>,
+    gridState: LazyGridState,
+    listPadding: PaddingValues,
+    relation: RelationState,
+    userOf: (T) -> LibUser,
+    showToggle: Boolean,
+    unfollowedLabel: String,
+    showCommon: Boolean = false,
+    showMutual: Boolean = false,
+    footer: LazyGridScope.() -> Unit,
+) {
+    val toast = rememberToast()
+    val haptics = LocalHapticFeedback.current
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(RowGridMinCell),
+        state = gridState,
+        modifier = Modifier.librarySeam(gridState, listPadding),
+        contentPadding = listPadding,
+    ) {
+        items(rows, key = { userOf(it).mid }) { item ->
+            val u = userOf(item)
+            val toggle = showToggle && BiliClient.isLoggedIn && u.mid != BiliClient.mid
+            UserRow(
+                u,
+                modifier = Modifier.animateItem(),
+                badge = when {
+                    toggle || relation.overrides[u.mid] == false -> null
+                    showCommon && u.isCommon -> "共同关注"
+                    showMutual && u.attribute == 6 -> "互关"
+                    else -> null
+                },
+                trailing = if (toggle) {
+                    {
+                        val following = relation.isFollowing(u)
+                        val label = when {
+                            following && relation.isMutual(u) -> "互相关注"
+                            following -> "已关注"
+                            else -> unfollowedLabel
+                        }
+                        ToggleButton(
+                            checked = following,
+                            onCheckedChange = { follow ->
+                                haptics.performHapticFeedback(if (follow) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                                relation.toggle(u, follow, toast)
+                            },
+                            shapes = ToggleButtonDefaults.shapes(),
+                            colors = ToggleButtonDefaults.toggleButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                checkedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        ) {
+                            val fx = YoinMotion.defaultEffectsSpec<Float>()
+                            AnimatedContent(
+                                targetState = label,
+                                transitionSpec = { fadeIn(fx) togetherWith fadeOut(fx) },
+                                label = "relationToggle",
+                            ) { text ->
+                                Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                             }
                         }
-                    } else null,
-                )
-            }
-            pagerFooter(pager)
+                    }
+                } else null,
+            )
         }
+        footer()
     }
 }
