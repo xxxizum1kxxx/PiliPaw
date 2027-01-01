@@ -21,10 +21,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -42,6 +44,7 @@ import com.gpo.pilipala.core.net.int
 import com.gpo.pilipala.core.net.long
 import com.gpo.pilipala.core.net.objects
 import com.gpo.pilipala.core.net.str
+import com.gpo.pilipala.core.util.Fmt
 import com.gpo.pilipala.navigation.Route
 import com.gpo.pilipala.ui.components.LoadMoreEffect
 import com.gpo.pilipala.ui.components.Page
@@ -151,6 +154,15 @@ internal class FollowingsLoader(
     }
 }
 
+internal fun followingSearchPage(data: JsonObject?, pn: Int): Page<LibUser> {
+    val users = data.arr("list").objects().map {
+        val user = it.toLibUser()
+        user.copy(name = Fmt.stripTags(user.name))
+    }
+    val more = FollowingPage(users, data.int("total", -1)).hasMore(pn)
+    return Page(users, hasMore = more, nextCursor = if (more) (pn + 1).toString() else null)
+}
+
 internal class FollowViewModel(val mid: Long) : ViewModel() {
     val isOwner = mid > 0 && mid == BiliClient.mid
     var tags by mutableStateOf(listOf(FollowTag(null, "全部", 0)))
@@ -190,6 +202,18 @@ internal class FollowViewModel(val mid: Long) : ViewModel() {
         return FollowingPage(data.arr("list").objects().map { it.toLibUser() }, data.int("total", -1))
     }
 
+    suspend fun search(keyword: String, cursor: String?): Page<LibUser> {
+        if (!canSearchRelations(mid, BiliClient.mid, BiliClient.isLoggedIn) || keyword.isBlank()) {
+            return Page(emptyList(), hasMore = false)
+        }
+        val pn = cursor?.toIntOrNull() ?: 1
+        val data = BiliClient.getData(
+            "/x/relation/followings/search",
+            mapOf("vmid" to mid, "name" to keyword, "pn" to pn, "ps" to FOLLOW_PAGE_SIZE),
+        ).asObj
+        return followingSearchPage(data, pn)
+    }
+
     private suspend fun loadFollowings(cursor: String?): Page<FollowingRow> =
         loader.load(cursor, all.items, showCommon, BiliClient.mid)
 
@@ -216,9 +240,27 @@ fun FollowScreen(route: Route.Follow) {
         route.name.isNotEmpty() -> "${route.name}的关注"
         else -> "关注"
     }
-    LibraryScaffold(
+    RelationScaffold(
+        mid = vm.mid,
+        isOwner = vm.isOwner,
         title = title,
         subtitle = if (vm.total > 0) "${vm.total}个关注" else null,
+        placeholder = if (vm.tags.size > 1) "搜索全部关注" else "搜索关注",
+        results = { keyword, padding ->
+            val scope = rememberCoroutineScope()
+            // Each keyword owns its scope, so an old response cannot replace newer results.
+            val pager = remember {
+                Pager<LibUser>(scope, dedupKey = { it.mid }) { cursor -> vm.search(keyword, cursor) }
+            }
+            LaunchedEffect(pager) { pager.refresh() }
+            UserList(
+                pager, padding, vm.relation,
+                userOf = { it },
+                showToggle = true,
+                emptyLabel = "无结果",
+                searchResults = true,
+            )
+        },
     ) { padding ->
         val tags = vm.tags
         val enterFade = YoinMotion.defaultEffectsSpec<Float>()
@@ -284,16 +326,18 @@ internal fun <T> UserList(
     requireLogin: Boolean = false,
     showCommon: Boolean = false,
     showMutual: Boolean = false,
+    searchResults: Boolean = false,
 ) {
     val toast = rememberToast()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     // A short batch may leave the grid within the load threshold.
-    key(if (showCommon) pager.items.size else 0) {
+    key(if (showCommon || searchResults) pager.items.size else 0) {
         LoadMoreEffect(gridState) { pager.loadMore() }
     }
-    PagerBody(pager, padding, emptyLabel = emptyLabel, emptyIcon = YoinSymbols.Person, requireLogin = requireLogin) { listPadding ->
+    val emptyIcon = if (searchResults) YoinSymbols.Search else YoinSymbols.Person
+    PagerBody(pager, padding, emptyLabel = emptyLabel, emptyIcon = emptyIcon, requireLogin = requireLogin) { listPadding ->
         LazyVerticalGrid(
             columns = GridCells.Adaptive(RowGridMinCell),
             state = gridState,

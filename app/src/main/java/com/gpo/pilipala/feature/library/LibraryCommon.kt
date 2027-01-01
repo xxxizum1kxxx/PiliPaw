@@ -119,6 +119,7 @@ internal val RowGridMinCell = 380.dp
 internal fun LibraryScaffold(
     title: String,
     subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
@@ -131,6 +132,7 @@ internal fun LibraryScaffold(
             PiliLargeTopBar(
                 title = title,
                 subtitle = subtitle,
+                onBack = onBack,
                 scrollBehavior = scrollBehavior,
                 actions = actions,
             )
