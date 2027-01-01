@@ -50,11 +50,10 @@ import com.gpo.pilipala.ui.components.friendlyMessage
 import com.gpo.pilipala.ui.components.rememberToast
 import com.gpo.pilipala.ui.theme.YoinMotion
 import com.gpo.yoin.symbols.YoinSymbols
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 internal data class FollowTag(val id: Long?, val name: String, val count: Int)
 
@@ -76,14 +75,90 @@ internal class RelationState(private val followsBack: Boolean = false) {
     }
 }
 
+private const val FOLLOW_PAGE_SIZE = 20
+
+internal data class FollowingPage(val users: List<LibUser>, val total: Int) {
+    fun hasMore(pn: Int) = users.size >= FOLLOW_PAGE_SIZE && (total < 0 || pn * FOLLOW_PAGE_SIZE < total)
+}
+
+// Read continuation state from the last committed row. A cancelled refresh cannot
+// replace the count or consume page one before Pager commits its items and cursor.
+internal data class FollowingRow(
+    val user: LibUser,
+    val total: Int = 0,
+    val firstPage: FollowingPage? = null,
+)
+
+internal class FollowingsLoader(
+    private val fetchPage: suspend (pn: Int, common: Boolean) -> FollowingPage,
+) {
+    suspend fun load(
+        cursor: String?,
+        items: List<FollowingRow>,
+        showCommon: Boolean,
+        selfMid: Long,
+    ): Page<FollowingRow> {
+        val previous = if (cursor == null) emptyList() else items
+        val first = if (cursor == null) fetchPage(1, false) else previous.lastOrNull()?.firstPage
+        val seen = previous.mapTo(mutableSetOf()) { it.user.mid }
+        val users = mutableListOf<LibUser>()
+        var total = first?.total ?: previous.lastOrNull()?.total ?: 0
+
+        fun result(next: String? = null): Page<FollowingRow> {
+            val cached = first.takeIf { next?.startsWith("same:") == true }
+            val rows = users.map { FollowingRow(it, total.coerceAtLeast(0), cached) }
+            return Page(rows, hasMore = next != null, nextCursor = next)
+        }
+
+        if (showCommon && (cursor == null || cursor.startsWith("same:"))) {
+            val pn = cursor?.substringAfter(':')?.toInt() ?: 1
+            val common = try {
+                fetchPage(pn, true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                null // Common followings are optional, including on later pages.
+            }
+            if (common != null) {
+                for (user in common.users) {
+                    if (user.mid != selfMid && seen.add(user.mid)) users.add(user.copy(isCommon = true))
+                }
+                // A full page with no new common users falls through to the regular list.
+                if (users.isNotEmpty() && common.hasMore(pn)) return result("same:${pn + 1}")
+            }
+        }
+
+        // Pager stops on empty batches. Allow enough duplicate pages to cover all
+        // pinned users, plus a small margin for changes in the regular list.
+        var pn = cursor?.removePrefix("all:")?.toIntOrNull() ?: 1
+        val maxSkipped = (previous.count { it.user.isCommon } + users.size) / FOLLOW_PAGE_SIZE + 2
+        for (skipped in 0..maxSkipped) {
+            currentCoroutineContext().ensureActive()
+            val page = if (pn == 1 && first != null) first else fetchPage(pn, false)
+            if (page.total >= 0) total = page.total
+            val before = users.size
+            for (user in page.users) {
+                if (!seen.add(user.mid)) continue
+                val common = showCommon && user.mid != selfMid && (user.attribute == 2 || user.attribute == 6)
+                users.add(if (common) user.copy(isCommon = true) else user)
+            }
+            if (!page.hasMore(pn)) return result()
+            if (users.size > before) return result("all:${pn + 1}")
+            pn++
+        }
+        return result()
+    }
+}
+
 internal class FollowViewModel(val mid: Long) : ViewModel() {
     val isOwner = mid > 0 && mid == BiliClient.mid
     var tags by mutableStateOf(listOf(FollowTag(null, "全部", 0)))
         private set
-    var total by mutableStateOf(0)
-        private set
+    val showCommon: Boolean get() = !isOwner && BiliClient.isLoggedIn
+    val total: Int get() = all.items.lastOrNull()?.total ?: 0
     val relation = RelationState()
-    private val pagers = mutableMapOf<Long?, Pager<LibUser>>()
+    private val pagers = mutableMapOf<Long?, Pager<FollowingRow>>()
 
     init {
         if (isOwner) {
@@ -99,15 +174,11 @@ internal class FollowViewModel(val mid: Long) : ViewModel() {
         }
     }
 
-    private val all = Pager<LibUser>(viewModelScope, dedupKey = { it.mid }, loader = ::loadFollowings)
-    private val pageSize = 20
-    private data class FollowingPage(val users: List<LibUser>, val total: Int)
-    private var firstPage: FollowingPage? = null
-    var commonMids by mutableStateOf<Set<Long>>(emptySet())
-        private set
+    private val loader = FollowingsLoader(::fetchPage)
+    private val all = Pager<FollowingRow>(viewModelScope, dedupKey = { it.user.mid }, loader = ::loadFollowings)
 
     private suspend fun fetchPage(pn: Int, common: Boolean): FollowingPage {
-        val params = mapOf("vmid" to mid, "pn" to pn, "ps" to pageSize)
+        val params = mapOf("vmid" to mid, "pn" to pn, "ps" to FOLLOW_PAGE_SIZE)
         val data = if (common) {
             BiliClient.getData("/x/relation/same/followings", params)
         } else {
@@ -119,82 +190,19 @@ internal class FollowViewModel(val mid: Long) : ViewModel() {
         return FollowingPage(data.arr("list").objects().map { it.toLibUser() }, data.int("total", -1))
     }
 
-    private suspend fun loadFollowings(cursor: String?): Page<LibUser> {
-        val showCommon = !isOwner && BiliClient.isLoggedIn
-        // Fetch the real total on refresh, retaining page one until the pinned section ends.
-        val first = if (cursor == null) fetchPage(1, common = false) else firstPage
-        val common = if (cursor == null || !showCommon) mutableSetOf() else commonMids.toMutableSet()
-        val seen = if (cursor == null) mutableSetOf() else all.items.mapTo(mutableSetOf()) { it.mid }
-        val users = mutableListOf<LibUser>()
-        fun FollowingPage.hasMore(pn: Int) =
-            this.users.size >= pageSize && (this.total < 0 || pn * pageSize < this.total)
+    private suspend fun loadFollowings(cursor: String?): Page<FollowingRow> =
+        loader.load(cursor, all.items, showCommon, BiliClient.mid)
 
-        var next: String? = null
-        var count = first?.total ?: total
-        if (showCommon && (cursor == null || cursor.startsWith("same:"))) {
-            var pn = cursor?.substringAfter(':')?.toInt() ?: 1
-            while (true) {
-                val page = try {
-                    fetchPage(pn, common = true)
-                } catch (_: Exception) {
-                    currentCoroutineContext().ensureActive()
-                    break // The common list is optional, even if a later page fails.
-                }
-                for (user in page.users) {
-                    common.add(user.mid)
-                    if (seen.add(user.mid)) users.add(user)
-                }
-                if (!page.hasMore(pn)) break
-                pn++
-                if (users.isNotEmpty()) {
-                    next = "same:$pn"
-                    break
-                }
-            }
-        }
-
-        // Fall through even on an empty common page. Skip duplicate-only regular pages
-        // here because Pager stops on empty results and the grid needs new rows to advance.
-        if (next == null) {
-            var pn = cursor?.removePrefix("all:")?.toIntOrNull() ?: 1
-            while (true) {
-                val page = if (pn == 1 && first != null) first else fetchPage(pn, common = false)
-                if (page.total >= 0) count = page.total
-                val before = users.size
-                for (user in page.users) {
-                    if (showCommon && user.mid != BiliClient.mid && (user.attribute == 2 || user.attribute == 6)) {
-                        common.add(user.mid)
-                    }
-                    if (seen.add(user.mid)) users.add(user)
-                }
-                if (!page.hasMore(pn)) break
-                pn++
-                if (users.size > before) {
-                    next = "all:$pn"
-                    break
-                }
-            }
-        }
-        // Publish only after a successful load. A cancelled refresh keeps the previous list intact.
-        withContext(Dispatchers.Main.immediate) {
-            currentCoroutineContext().ensureActive()
-            total = count.coerceAtLeast(0)
-            commonMids = common
-            firstPage = if (next?.startsWith("same:") == true) first else null
-        }
-        return Page(users, hasMore = next != null, nextCursor = next)
-    }
-
-    fun pager(tag: Long?): Pager<LibUser> = pagers.getOrPut(tag) {
+    fun pager(tag: Long?): Pager<FollowingRow> = pagers.getOrPut(tag) {
         if (tag == null) return@getOrPut all.also { it.refresh() }
-        Pager(viewModelScope, dedupKey = { it.mid }) { cursor ->
+        Pager(viewModelScope, dedupKey = { it.user.mid }) { cursor ->
             val pn = cursor?.toIntOrNull() ?: 1
             val arr = BiliClient.getData(
                 "/x/relation/tag",
-                mapOf("mid" to mid, "tagid" to tag, "pn" to pn, "ps" to pageSize),
+                mapOf("mid" to mid, "tagid" to tag, "pn" to pn, "ps" to FOLLOW_PAGE_SIZE),
             ).asArr
-            val list = arr?.objects().orEmpty().map { it.toLibUser() }
-            Page(list, hasMore = list.size >= pageSize, nextCursor = (pn + 1).toString())
+            val list = arr?.objects().orEmpty().map { FollowingRow(it.toLibUser()) }
+            Page(list, hasMore = list.size >= FOLLOW_PAGE_SIZE, nextCursor = (pn + 1).toString())
         }.also { it.refresh() }
     }
 }
@@ -225,7 +233,8 @@ fun FollowScreen(route: Route.Follow) {
                 vm.pager(null), padding, vm.relation,
                 showToggle = vm.isOwner,
                 emptyLabel = "暂无关注",
-                commonMids = vm.commonMids,
+                userOf = { it.user },
+                showCommon = vm.showCommon,
             )
         } else {
             val pagerState = rememberPagerState { tags.size }
@@ -251,6 +260,7 @@ fun FollowScreen(route: Route.Follow) {
                         vm.pager(tag.id),
                         PaddingValues(bottom = padding.calculateBottomPadding()),
                         vm.relation,
+                        userOf = { it.user },
                         showToggle = true,
                         emptyLabel = "暂无关注",
                     )
@@ -263,22 +273,24 @@ fun FollowScreen(route: Route.Follow) {
 
 /** Paged grid of [UserRow]s with an optional follow toggle. */
 @Composable
-internal fun UserList(
-    pager: Pager<LibUser>,
+internal fun <T> UserList(
+    pager: Pager<T>,
     padding: PaddingValues,
     relation: RelationState,
+    userOf: (T) -> LibUser,
     showToggle: Boolean,
     emptyLabel: String,
     unfollowedLabel: String = "关注",
     requireLogin: Boolean = false,
-    commonMids: Set<Long>? = null,
+    showCommon: Boolean = false,
+    showMutual: Boolean = false,
 ) {
     val toast = rememberToast()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     // A short batch may leave the grid within the load threshold.
-    key(if (commonMids != null && !showToggle) pager.items.size else 0) {
+    key(if (showCommon) pager.items.size else 0) {
         LoadMoreEffect(gridState) { pager.loadMore() }
     }
     PagerBody(pager, padding, emptyLabel = emptyLabel, emptyIcon = YoinSymbols.Person, requireLogin = requireLogin) { listPadding ->
@@ -288,15 +300,16 @@ internal fun UserList(
             modifier = Modifier.librarySeam(gridState, listPadding),
             contentPadding = listPadding,
         ) {
-            items(pager.items, key = { it.mid }) { u ->
+            items(pager.items, key = { userOf(it).mid }) { item ->
+                val u = userOf(item)
                 val toggle = showToggle && BiliClient.isLoggedIn && u.mid != BiliClient.mid
                 UserRow(
                     u,
                     modifier = Modifier.animateItem(),
                     badge = when {
                         toggle || relation.overrides[u.mid] == false -> null
-                        commonMids != null -> if (BiliClient.isLoggedIn && u.mid in commonMids) "共同关注" else null
-                        u.attribute == 6 -> "互关"
+                        showCommon && u.isCommon -> "共同关注"
+                        showMutual && u.attribute == 6 -> "互关"
                         else -> null
                     },
                     trailing = if (toggle) {

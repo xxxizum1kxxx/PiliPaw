@@ -55,6 +55,8 @@ fun FansScreen(route: Route.Fans) {
             vm.pager,
             padding,
             vm.relation,
+            userOf = { it },
+            showMutual = true,
             showToggle = vm.isOwner,
             emptyLabel = "暂无粉丝",
             unfollowedLabel = "回关",

@@ -387,6 +387,7 @@ internal data class LibUser(
     val officialDesc: String = "",
     val vip: Boolean = false,
     val mtime: Long = 0,
+    val isCommon: Boolean = false,
 )
 
 internal fun JsonObject.toLibUser() = LibUser(
