@@ -206,13 +206,16 @@ object CdnRouter {
      * player's URL list before picking one.
      */
     fun orderUrls(urls: List<String>): List<String> {
-        if (CdnSettings.mode.value == "native" && CdnSettings.mcdn.value == "keep" && !CdnSettings.avoidPcdn.value) return urls
+        val avoidPcdn = CdnSettings.avoidPcdn.value
+        if (CdnSettings.mode.value == "native" && CdnSettings.mcdn.value == "keep" && !avoidPcdn) return urls
         fun rank(u: String) = when (CdnHosts.classify(u)) {
             CdnHosts.Kind.Upos -> 0
             CdnHosts.Kind.Akamai -> 1
             CdnHosts.Kind.Other -> 2
             CdnHosts.Kind.Mcdn -> 3
-            CdnHosts.Kind.Pcdn -> 4
+            // On UPOS the xy…mcdn address can fail with 403/567 across the entire pool
+            // while the same track's edge backup opens immediately. Keep xy as a last resort.
+            CdnHosts.Kind.Pcdn -> if (avoidPcdn && CdnHosts.isXyMcdn(u)) 5 else 4
         }
         return urls.sortedBy(::rank)
     }
@@ -238,6 +241,24 @@ object CdnRouter {
     private fun fixedTarget(): String? =
         CdnSettings.fixedHost.value.takeIf { CdnHosts.usable(it) && !CdnHealth.isDown(it) }
 
+    // A PCDN-only track can share the other track's UPOS host, never its path or query.
+    // Only use URLs in this session: a prefetch may already be opening the next video.
+    private fun Session.otherTrackMirror(url: String): String? {
+        val other = when (url) {
+            in audioUrls -> videoUrls
+            in videoUrls -> audioUrls
+            else -> return null
+        }
+        for (candidate in other) {
+            if (CdnHosts.classify(candidate) != CdnHosts.Kind.Upos) continue
+            val host = CdnHosts.hostOf(candidate)
+            if (host.startsWith("upos-") && host.endsWith(".bilivideo.com") &&
+                CdnHosts.usable(host) && !CdnHealth.isDown(host)
+            ) return host
+        }
+        return null
+    }
+
     /** The rule-based choice, before line health is considered. */
     private fun preferred(url: String): String {
         val mode = CdnSettings.mode.value
@@ -250,7 +271,12 @@ object CdnRouter {
             }
         }
         if (kind == CdnHosts.Kind.Pcdn && CdnSettings.avoidPcdn.value) {
-            val target = (if (mode == "fixed") fixedTarget() else session?.activeHost) ?: CdnHosts.DEFAULT_TARGET
+            val s = session
+            val target = when (mode) {
+                "fixed" -> fixedTarget()
+                "auto" -> s?.activeHost ?: s?.otherTrackMirror(url)
+                else -> s?.activeHost
+            } ?: CdnHosts.DEFAULT_TARGET
             return CdnHosts.swap(url, target) ?: url
         }
         return when (mode) {

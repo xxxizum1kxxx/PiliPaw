@@ -110,6 +110,8 @@ object CdnHosts {
 
     // ── Classification and rewriting ───────────────────────────────────────────
 
+    internal fun isXyMcdn(url: String): Boolean = xyMcdnRe.matches(hostOf(url))
+
     fun classify(url: String): Kind {
         if (split(url) == null) return Kind.Other
         val host = hostOf(url)
