@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.feature.search.PiliSearchPage
+import com.gpo.pilipala.feature.search.SearchHint
 import com.gpo.pilipala.feature.search.SearchRequest
 import com.gpo.pilipala.feature.search.openSearch
 import com.gpo.pilipala.feature.search.rememberPiliSearchState
@@ -89,7 +90,7 @@ internal class RailModel(
     val badge: (Int) -> Boolean,
     val onLongPress: (Int) -> Unit,
     /** Bilibili's suggested word, the search field's placeholder. */
-    val searchHint: String,
+    val searchHint: SearchHint,
     val onMessages: () -> Unit,
 )
 

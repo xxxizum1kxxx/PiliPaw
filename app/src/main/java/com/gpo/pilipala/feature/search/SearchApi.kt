@@ -33,6 +33,12 @@ internal enum class SearchTab(val type: String, val label: String) {
     Article("article", "专栏"),
 }
 
+/** A recommendation can display extra context which doesn't belong in the query or history. */
+@Immutable
+internal data class SearchHint(val display: String, val keyword: String = display) {
+    fun submittedText(raw: String): String = raw.trim().ifEmpty { keyword.trim() }
+}
+
 internal enum class HotMark { Hot, New, Live, First, Topic }
 
 @Immutable

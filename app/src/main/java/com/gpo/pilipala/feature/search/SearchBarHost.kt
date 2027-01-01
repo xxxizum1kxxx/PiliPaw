@@ -229,14 +229,14 @@ private val ActionRowHeight = 64.dp
  * with the field focused and the keyboard up (system and predictive back fold
  * it back). Under the field: [SearchPanel]; at the bottom, riding on the
  * keyboard, the sort / 添加到 Feed / 搜索 row. A submit folds the search away
- * first, then hands [onSubmit] the request. An empty field submits [hint].
+ * first, then hands [onSubmit] the request. An empty field submits the keyword from [hint].
  * [clearOnSubmit] empties the folded bar (back to [hint]) before [onSubmit],
  * once it has drawn so: a push freezes the page beneath as last drawn.
  */
 @Composable
 internal fun PiliSearchBar(
     state: PiliSearchState,
-    hint: String,
+    hint: SearchHint,
     onSubmit: (SearchRequest) -> Unit,
     modifier: Modifier = Modifier,
     clearOnSubmit: Boolean = false,
@@ -250,7 +250,7 @@ internal fun PiliSearchBar(
     val colors = SearchBarDefaults.containedColors(state.bar)
     val submit = rememberSearchSubmit(state, hint, onSubmit, clearOnSubmit)
     val inputField: @Composable () -> Unit = {
-        SearchInputField(state = state, hint = hint, onSearch = submit, compact = compact)
+        SearchInputField(state = state, hint = hint.display, onSearch = submit, compact = compact)
     }
     SearchBar(
         state = state.bar,
@@ -270,7 +270,7 @@ internal fun PiliSearchBar(
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
         ) {
-            SearchExpandedContent(state = state, vm = vm, hint = hint, onSubmit = submit)
+            SearchExpandedContent(state = state, vm = vm, defaultKeyword = hint.keyword, onSubmit = submit)
         }
     }
 }
@@ -283,7 +283,7 @@ internal fun PiliSearchBar(
 @Composable
 internal fun PiliSearchPage(
     state: PiliSearchState,
-    hint: String,
+    hint: SearchHint,
     onSubmit: (SearchRequest) -> Unit,
     from: Rect,
     area: Rect,
@@ -330,9 +330,9 @@ internal fun PiliSearchPage(
                     .imePadding(),
             ) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).focusRequester(focus)) {
-                    SearchInputField(state = state, hint = hint, onSearch = submit)
+                    SearchInputField(state = state, hint = hint.display, onSearch = submit)
                 }
-                SearchExpandedContent(state = state, vm = vm, hint = hint, onSubmit = submit)
+                SearchExpandedContent(state = state, vm = vm, defaultKeyword = hint.keyword, onSubmit = submit)
             }
         }
     }
@@ -353,12 +353,12 @@ private class RectShape(private val rect: Rect, private val corner: Float) : and
 
 /**
  * A submit folds the search away first, then hands [onSubmit] the request; an empty field submits
- * [hint]. [clearOnSubmit] empties the folded bar first (see [PiliSearchBar]).
+ * the keyword from [hint]. [clearOnSubmit] empties the folded bar first (see [PiliSearchBar]).
  */
 @Composable
 private fun rememberSearchSubmit(
     state: PiliSearchState,
-    hint: String,
+    hint: SearchHint,
     onSubmit: (SearchRequest) -> Unit,
     clearOnSubmit: Boolean,
 ): (String) -> Unit {
@@ -371,7 +371,7 @@ private fun rememberSearchSubmit(
 
     fun submit(raw: String) {
         if (state.submitted) return
-        val text = raw.trim().ifEmpty { hint.trim() }
+        val text = hint.submittedText(raw)
         if (text.isEmpty()) return
         val target = resolveSearch(text)
         if (target !is SearchTarget.Link) SearchHistoryStore.add(text)
@@ -529,7 +529,7 @@ private fun SearchPlaceholderText(text: String) {
 private fun ColumnScope.SearchExpandedContent(
     state: PiliSearchState,
     vm: SearchViewModel,
-    hint: String,
+    defaultKeyword: String,
     onSubmit: (String) -> Unit,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
@@ -573,7 +573,7 @@ private fun ColumnScope.SearchExpandedContent(
         toggleOrder = state.toggleOrder,
         onOrder = { state.order = it },
         canAddToFeed = text.isNotBlank(),
-        canSearch = text.isNotBlank() || hint.isNotBlank(),
+        canSearch = text.isNotBlank() || defaultKeyword.isNotBlank(),
         onAddToFeed = {
             leaveField()
             feedSheet = text.trim()

@@ -457,7 +457,7 @@ private fun ResultSearchBar(
         Spacer(Modifier.width(8.dp))
         PiliSearchBar(
             state = search,
-            hint = keyword,
+            hint = SearchHint(keyword),
             onSubmit = onSubmit,
             modifier = Modifier
                 .weight(1f, fill = false)

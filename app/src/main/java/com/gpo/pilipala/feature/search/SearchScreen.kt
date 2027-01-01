@@ -69,7 +69,7 @@ fun SearchScreen(route: Route.Search) {
             Spacer(Modifier.width(8.dp))
             PiliSearchBar(
                 state = search,
-                hint = route.hint,
+                hint = SearchHint(route.hint),
                 onSubmit = { nav.openSearch(it, replace = true) },
                 modifier = Modifier
                     .weight(1f, fill = false)

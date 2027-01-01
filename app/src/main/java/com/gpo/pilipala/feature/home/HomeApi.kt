@@ -17,6 +17,7 @@ import com.gpo.pilipala.core.net.objects
 import com.gpo.pilipala.core.net.str
 import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.core.util.IdUtils
+import com.gpo.pilipala.feature.search.SearchHint
 import com.gpo.pilipala.navigation.LinkRouter
 import com.gpo.pilipala.navigation.Route
 import com.gpo.pilipala.ui.components.VideoItem
@@ -24,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // ── Feature-owned settings (recommend filter, mirrors Flutter's RecommendFilter) ──
 
@@ -321,12 +323,26 @@ private fun keepRcmd(item: VideoItem, followed: Boolean, titleSpec: RcmdTitleFil
 
 // ── Endpoints ───────────────────────────────────────────────────────────────
 
+private val updateSuffix = Regex("""\s*·\s*\d+\s*(?:秒|分钟|小时|天)前更新$""")
+
+internal fun JsonObject?.toSearchHint(): SearchHint {
+    val display = str("show_name").trim()
+    val keyword = str("name").trim().ifEmpty {
+        str("url").toHttpUrlOrNull()
+            ?.takeIf { it.host == "search.bilibili.com" }
+            ?.queryParameter("keyword")?.trim().orEmpty()
+    }.ifEmpty { display }
+    // Some recommendations may repeat the decorated label in every field.
+    val clean = keyword.replace(updateSuffix, "").ifBlank { keyword }
+    return SearchHint(display.ifEmpty { clean }, clean)
+}
+
 internal object HomeApi {
     private val liveHeaders = mapOf("Referer" to "https://live.bilibili.com/")
 
-    suspend fun searchDefault(): String {
+    suspend fun searchDefault(): SearchHint {
         val data = BiliClient.getData("/x/web-interface/wbi/search/default", wbi = true).asObj
-        return data.str("show_name").ifEmpty { data.str("name") }
+        return data.toSearchHint()
     }
 
     suspend fun rcmdWebCandidates(freshIdx: Int, ps: Int = WebRcmdFetchSize): List<WebRcmdCandidate> {

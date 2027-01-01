@@ -74,6 +74,7 @@ import com.gpo.pilipala.feature.sources.AvatarMenuCapsule
 import com.gpo.pilipala.feature.sources.AvatarMenuHeight
 import com.gpo.pilipala.feature.sources.avatarMenuOpenWidth
 import com.gpo.pilipala.feature.search.PiliSearchState
+import com.gpo.pilipala.feature.search.SearchHint
 import com.gpo.pilipala.feature.search.SearchRequest
 import com.gpo.pilipala.feature.search.openSearch
 import com.gpo.pilipala.feature.search.rememberPiliSearchState
@@ -281,7 +282,7 @@ fun HomeScreen() {
 @Composable
 private fun HomeHeader(
     user: UserInfo?,
-    hint: String,
+    hint: SearchHint,
     search: PiliSearchState,
     onSearch: (SearchRequest) -> Unit,
     onMessages: (() -> Unit)?,

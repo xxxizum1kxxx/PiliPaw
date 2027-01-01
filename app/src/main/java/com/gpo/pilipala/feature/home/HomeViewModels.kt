@@ -10,6 +10,7 @@ import com.gpo.pilipala.core.account.Account
 import com.gpo.pilipala.core.net.BiliClient
 import com.gpo.pilipala.core.net.BiliException
 import com.gpo.pilipala.core.settings.AppSettings
+import com.gpo.pilipala.feature.search.SearchHint
 import com.gpo.pilipala.ui.components.HomeSingleColumn
 import com.gpo.pilipala.ui.components.Page
 import com.gpo.pilipala.ui.components.VideoItem
@@ -55,7 +56,7 @@ internal class SearchHintSyncCounter(private val threshold: Int = RcmdRefreshesP
 
 /** Header: default search word. */
 internal class HomeHeaderViewModel : ViewModel() {
-    var searchHint by mutableStateOf("")
+    var searchHint by mutableStateOf(SearchHint(""))
         private set
 
     private val syncCounter = SearchHintSyncCounter()
@@ -66,7 +67,7 @@ internal class HomeHeaderViewModel : ViewModel() {
     }
 
     fun onRcmdRefreshed() {
-        if (syncCounter.onRcmdRefreshed(currentHintBlank = searchHint.isBlank() && hintJob?.isActive != true)) {
+        if (syncCounter.onRcmdRefreshed(currentHintBlank = searchHint.keyword.isBlank() && hintJob?.isActive != true)) {
             refreshSearchHint()
         }
     }
@@ -79,7 +80,7 @@ internal class HomeHeaderViewModel : ViewModel() {
                 HomeApi.searchDefault()
             }.onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
-            if (!next.isNullOrBlank()) {
+            if (next != null && next.keyword.isNotBlank()) {
                 searchHint = next
             }
         }
