@@ -189,13 +189,23 @@ fun HomeScreen() {
             .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
             .nestedScroll(behavior.nestedScrollConnection)
             .onGloballyPositioned { columnOrigin = it.positionInWindow() }
-            // The avatar menu folds on any press outside the header. Watched, never consumed:
-            // the press still lands (a tapped card opens, a drag scrolls).
+            // A card freezes Home on click. Folding on DOWN would capture a half-closed
+            // menu and crossfade it over a closed one on return. Observe after the child
+            // handles the gesture, without consuming its tap or drag.
             .pointerInput(avatarMenuOpen) {
                 if (!avatarMenuOpen) return@pointerInput
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    if (!headerBounds.contains(down.position + columnOrigin)) avatarMenuOpen = false
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                    if (headerBounds.contains(down.position + columnOrigin)) return@awaitEachGesture
+                    while (true) {
+                        val changes = awaitPointerEvent(PointerEventPass.Final).changes
+                        if (nav.backStack.lastOrNull() != Route.Main) break
+                        val dragging = changes.any { it.pressed && it.isConsumed && it.position != it.previousPosition }
+                        if (dragging || changes.none { it.pressed }) {
+                            avatarMenuOpen = false
+                            break
+                        }
+                    }
                 }
             },
     ) {
