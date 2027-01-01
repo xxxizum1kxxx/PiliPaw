@@ -34,8 +34,8 @@ android {
         applicationId = "io.github.xxxizum1kxxx.pilipaw"
         minSdk = 26
         targetSdk = 36
-        versionCode = 79
-        versionName = "0.6.2"
+        versionCode = 80
+        versionName = "0.6.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
