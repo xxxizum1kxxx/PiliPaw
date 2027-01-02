@@ -12,7 +12,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import com.gpo.pilipala.core.net.BiliClient
-import com.gpo.pilipala.core.settings.AppSettings
 import com.gpo.pilipala.feature.dynamics.UploadedPic
 import com.gpo.pilipala.ui.components.Page
 import com.gpo.pilipala.ui.components.Pager
@@ -229,10 +228,30 @@ internal abstract class BaseReplyViewModel(val oid: Long, val type: Int) : ViewM
  */
 internal enum class AnchorPhase { Pending, Landed, Opened, Done }
 
-internal class ReplyListViewModel(oid: Long, type: Int) : BaseReplyViewModel(oid, type) {
-    /** 1 = 热门, 0 = 最新 (AppSettings.replySort). */
-    var sort by mutableIntStateOf(AppSettings.replySort.value)
+internal const val ReplySortHot = 1
+internal const val ReplySortNewest = 0
+
+internal fun replySortApiMode(sort: Int): Int = if (sort == ReplySortHot) 3 else 2
+
+/** Each new comment list starts hot. Refreshes and thread navigation keep its selection. */
+internal class ReplySortState(initial: Int = ReplySortHot) {
+    var sort by mutableIntStateOf(initial)
         private set
+    var requestedGen by mutableIntStateOf(0)
+        private set
+    val apiMode: Int get() = replySortApiMode(sort)
+
+    fun select(value: Int): Boolean {
+        if (value == sort) return false
+        sort = value
+        requestedGen++
+        return true
+    }
+}
+
+internal class ReplyListViewModel(oid: Long, type: Int) : BaseReplyViewModel(oid, type) {
+    private val sortState = ReplySortState()
+    val sort: Int get() = sortState.sort
     var count by mutableLongStateOf(0L)
         private set
     var top by mutableStateOf<List<Reply>>(emptyList())
@@ -272,15 +291,14 @@ internal class ReplyListViewModel(oid: Long, type: Int) : BaseReplyViewModel(oid
      * first page replaced the list. Rows keyed by their generation leave and
      * arrive as a plain cross-fade once the new order lands.
      */
-    var requestedGen by mutableIntStateOf(0)
-        private set
+    val requestedGen: Int get() = sortState.requestedGen
     var listGen by mutableIntStateOf(0)
         private set
 
     val pager: Pager<Reply> = Pager(viewModelScope, dedupKey = { it.rpid }) { cursor ->
         val gen = requestedGen
         val page = try {
-            ReplyApi.main(oid, type, if (sort == 1) 3 else 2, cursor?.toLongOrNull() ?: 0L)
+            ReplyApi.main(oid, type, sortState.apiMode, cursor?.toLongOrNull() ?: 0L)
         } catch (e: Throwable) {
             if (cursor == null && gen != listGen && e !is CancellationException) {
                 // The switch failed: drop the stale list so the error and its retry show.
@@ -339,11 +357,7 @@ internal class ReplyListViewModel(oid: Long, type: Int) : BaseReplyViewModel(oid
 
     /** Keeps the current list until the new order lands, then swaps. */
     fun changeSort(value: Int) {
-        if (value == sort) return
-        sort = value
-        AppSettings.set(AppSettings.replySort, value)
-        requestedGen++
-        pager.refresh()
+        if (sortState.select(value)) pager.refresh()
     }
 
     /**

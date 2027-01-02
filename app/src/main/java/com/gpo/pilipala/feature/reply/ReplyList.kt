@@ -42,6 +42,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -130,7 +131,7 @@ fun ReplyList(
     header: (LazyListScope.() -> Unit)? = null,
     onTimestampClick: ((seconds: Long) -> Unit)? = null,
     threadsInPlace: Boolean = false,
-) {
+) = key(oid, type) {
     val vm: ReplyListViewModel = viewModel(key = "reply_list_${oid}_$type") { ReplyListViewModel(oid, type) }
     val nav = LocalNavigator.current
     val ui = rememberReplyUiState()
@@ -406,7 +407,7 @@ private fun SortBar(count: Long, sort: Int, onSort: (Int) -> Unit, modifier: Mod
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-            listOf(1 to "热门", 0 to "最新").forEachIndexed { i, (value, label) ->
+            listOf(ReplySortHot to "热门", ReplySortNewest to "最新").forEachIndexed { i, (value, label) ->
                 ToggleButton(
                     checked = sort == value,
                     onCheckedChange = {

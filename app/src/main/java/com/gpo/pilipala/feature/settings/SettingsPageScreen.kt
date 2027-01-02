@@ -920,7 +920,6 @@ internal fun clearAllCookies() {
 @Composable
 private fun ColumnScope.ExtraBody() {
     val context = LocalContext.current
-    val replySort by AppSettings.replySort.state.collectAsState()
     val toast = rememberToast()
     val scope = rememberCoroutineScope()
     var cacheSize by remember { mutableLongStateOf(-1L) }
@@ -930,17 +929,6 @@ private fun ColumnScope.ExtraBody() {
         }
     }
 
-    SettingsGroup("评论") {
-        item {
-            SettingsToggleItem(
-                title = "评论展示",
-                icon = YoinSymbols.Comment,
-                choices = SettingsChoices.replySort,
-                selected = replySort,
-                onSelect = { AppSettings.set(AppSettings.replySort, it) },
-            )
-        }
-    }
     SettingsGroup("存储") {
         item {
             SettingsItem(

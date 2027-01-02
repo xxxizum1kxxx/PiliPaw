@@ -106,11 +106,6 @@ internal object SettingsChoices {
 
     val rcmdMinLikeRatio = listOf(0, 1, 2, 3, 4).map { Choice(it, if (it == 0) "不过滤" else "$it%") }
 
-    val replySort = listOf(
-        Choice(0, "最新"),
-        Choice(1, "最热"),
-    )
-
     /** 滚动边缘: how content meets pinned chrome at the top (Yoin's Scroll edge). */
     val seamTopStyle = SeamTopStyle.entries.map { Choice(it, it.label) }
 
