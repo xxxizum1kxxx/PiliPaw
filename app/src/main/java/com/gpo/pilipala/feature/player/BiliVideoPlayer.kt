@@ -901,6 +901,7 @@ private fun BiliVideoPlayerImpl(
                                 // as the picture flies into its slot).
                                 val sizeKey = if (surfaceType == SURFACE_TYPE_SURFACE_VIEW) fullscreen else null
                                 key(surfaceType, sizeKey, configuration.screenWidthDp, configuration.screenHeightDp) {
+                                    SideEffect { ctrl.usingTextureSurface = surfaceType == SURFACE_TYPE_TEXTURE_VIEW }
                                     ContentFrame(
                                         player = ctrl.player,
                                         modifier = Modifier

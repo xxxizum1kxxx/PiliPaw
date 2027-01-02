@@ -3,6 +3,8 @@ package com.gpo.pilipala.feature.player
 import com.gpo.pilipala.core.util.ScopeErrors
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Handler
 import android.os.SystemClock
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.Stable
@@ -16,18 +18,27 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.FlagSet
+import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.ExperimentalApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import com.gpo.pilipala.core.net.BiliClient
@@ -43,7 +54,48 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
+
+internal const val DefaultFallbackVideoFps = 60f
+internal const val TextureReleaseWindowUs = 5_000L
+
+/**
+ * Fragmented MP4 may omit the frame rate. Keep a positive rate even when a boost ends
+ * so Media3 can update the codec in place instead of draining it to clear the rate.
+ */
+internal fun resolveVideoOperatingRate(
+    playbackSpeed: Float,
+    formatFrameRate: Float,
+    maxStreamFrameRate: Float,
+    dashStreamFrameRate: Float,
+): Float {
+    val fps = when {
+        maxStreamFrameRate > 0f && maxStreamFrameRate.isFinite() -> maxStreamFrameRate
+        formatFrameRate > 0f && formatFrameRate.isFinite() -> formatFrameRate
+        dashStreamFrameRate > 0f && dashStreamFrameRate.isFinite() -> dashStreamFrameRate
+        else -> DefaultFallbackVideoFps
+    }
+    return fps * playbackSpeed.coerceAtLeast(0.1f)
+}
+
+internal fun computeTextureHoldWakeupUs(earlyUs: Long, windowUs: Long = TextureReleaseWindowUs): Long {
+    if (earlyUs <= windowUs) return 0L
+    // Media3 schedules in whole milliseconds. Round to the nearest tick without spinning.
+    val remainingUs = (earlyUs - windowUs).coerceAtMost(10_000L)
+    return (remainingUs + 500L).coerceIn(1_000L, 10_000L)
+}
+
+/** At high frame rates the default 10 ms polling interval can span more than one VSync. */
+internal fun textureProgressDelayUs(
+    baseUs: Long,
+    pendingWakeupUs: Long,
+    playbackSpeed: Float,
+    streamFrameRate: Float,
+): Long {
+    val wakeupUs = if (pendingWakeupUs == C.TIME_UNSET) baseUs else minOf(baseUs, pendingWakeupUs)
+    return if (playbackSpeed > 1.01f || streamFrameRate >= 50f) minOf(wakeupUs, 4_000L) else wakeupUs
+}
 
 internal sealed interface PlayerPhase {
     data object Idle : PlayerPhase
@@ -119,6 +171,8 @@ internal class PiliPlayerController(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + ScopeErrors)
     private var exo: ExoPlayer? = null
+    @Volatile internal var usingTextureSurface: Boolean = true
+    @Volatile private var currentStreamFrameRate: Float = -1f
     private var session: MediaSession? = null
     private var sessionPlayer: SessionPlayer? = null
 
@@ -452,6 +506,7 @@ internal class PiliPlayerController(
             phase = PlayerPhase.Loading
             target = t
             info = null
+            currentStreamFrameRate = -1f
             positionMs = 0L
             durationMs = 0L
             bufferedMs = 0L
@@ -529,6 +584,7 @@ internal class PiliPlayerController(
         // In a Mix or not, the media controls' 下一个 follows the video now loading.
         updateNeighbours()
         info = null
+        currentStreamFrameRate = -1f
         positionMs = keepPosition.coerceAtLeast(0L)
         if (keepPosition < 0) {
             durationMs = 0L
@@ -1196,9 +1252,161 @@ internal class PiliPlayerController(
 
     // ── Internals ───────────────────────────────────────────────────────────
 
+    @androidx.annotation.OptIn(ExperimentalApi::class)
+    private fun buildRenderersFactory(): DefaultRenderersFactory = object : DefaultRenderersFactory(context) {
+        override fun buildVideoRenderers(
+            context: Context,
+            extensionRendererMode: Int,
+            mediaCodecSelector: MediaCodecSelector,
+            enableDecoderFallback: Boolean,
+            eventHandler: Handler,
+            eventListener: VideoRendererEventListener,
+            allowedVideoJoiningTimeMs: Long,
+            out: ArrayList<Renderer>,
+        ) {
+            val builder = MediaCodecVideoRenderer.Builder(context)
+                .setCodecAdapterFactory(codecAdapterFactory)
+                .setMediaCodecSelector(mediaCodecSelector)
+                .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+                .setEnableDecoderFallback(enableDecoderFallback)
+                .setEventHandler(eventHandler)
+                .setEventListener(eventListener)
+                .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+                .experimentalSetParseAv1SampleDependencies(true)
+                .setEnableDurationToProgressUs(true)
+            if (Build.VERSION.SDK_INT >= 34) {
+                builder.experimentalSetEnableMediaCodecBufferDecodeOnlyFlag(true)
+            }
+            out.add(PiliVideoRenderer(builder))
+        }
+    }
+
+    /** Only the two volatile hints cross from the UI thread to the playback thread. */
+    private inner class PiliVideoRenderer(builder: MediaCodecVideoRenderer.Builder) : MediaCodecVideoRenderer(builder) {
+        private var firstFrameRenderedSinceReset = false
+        private var pendingWakeupUs = C.TIME_UNSET
+
+        override fun getCodecOperatingRateV23(
+            targetPlaybackSpeed: Float,
+            format: Format,
+            streamFormats: Array<out Format>,
+        ): Float = resolveVideoOperatingRate(
+            targetPlaybackSpeed,
+            format.frameRate,
+            streamFormats.maxOfOrNull { it.frameRate } ?: -1f,
+            currentStreamFrameRate,
+        )
+
+        private fun resetPacing() {
+            firstFrameRenderedSinceReset = false
+            pendingWakeupUs = C.TIME_UNSET
+        }
+
+        override fun onEnabled(joining: Boolean, mayRenderStartOfStream: Boolean) {
+            resetPacing()
+            super.onEnabled(joining, mayRenderStartOfStream)
+        }
+
+        override fun onStarted() {
+            resetPacing()
+            super.onStarted()
+        }
+
+        override fun onStopped() {
+            resetPacing()
+            super.onStopped()
+        }
+
+        override fun onDisabled() {
+            resetPacing()
+            super.onDisabled()
+        }
+
+        override fun onReset() {
+            resetPacing()
+            super.onReset()
+        }
+
+        override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
+            resetPacing()
+            super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
+        }
+
+        override fun onProcessedStreamChange() {
+            resetPacing()
+            super.onProcessedStreamChange()
+        }
+
+        override fun handleMessage(messageType: Int, message: Any?) {
+            if (messageType == Renderer.MSG_SET_VIDEO_OUTPUT) resetPacing()
+            super.handleMessage(messageType, message)
+        }
+
+        @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
+        override fun renderOutputBuffer(codec: MediaCodecAdapter, index: Int, presentationTimeUs: Long) {
+            super.renderOutputBuffer(codec, index, presentationTimeUs)
+            firstFrameRenderedSinceReset = true
+        }
+
+        override fun renderOutputBufferV21(
+            codec: MediaCodecAdapter,
+            index: Int,
+            presentationTimeUs: Long,
+            releaseTimeNs: Long,
+        ) {
+            super.renderOutputBufferV21(codec, index, presentationTimeUs, releaseTimeNs)
+            firstFrameRenderedSinceReset = true
+        }
+
+        override fun processOutputBuffer(
+            positionUs: Long,
+            elapsedRealtimeUs: Long,
+            codec: MediaCodecAdapter?,
+            buffer: ByteBuffer?,
+            bufferIndex: Int,
+            bufferFlags: Int,
+            sampleCount: Int,
+            bufferPresentationTimeUs: Long,
+            isDecodeOnlyBuffer: Boolean,
+            isLastBuffer: Boolean,
+            format: Format,
+        ): Boolean {
+            // TextureView may replace an unconsumed frame when several are released together.
+            // Keep early buffers in the codec. Media3 still handles VSync, skips and late drops.
+            if (usingTextureSurface && state == Renderer.STATE_STARTED && firstFrameRenderedSinceReset &&
+                !isDecodeOnlyBuffer && !isLastBuffer
+            ) {
+                val elapsedSinceStartUs = Util.msToUs(clock.elapsedRealtime()) - elapsedRealtimeUs
+                val earlyUs = ((bufferPresentationTimeUs - positionUs) / playbackSpeed.toDouble()).toLong() - elapsedSinceStartUs
+                val holdUs = computeTextureHoldWakeupUs(earlyUs)
+                if (holdUs > 0) {
+                    pendingWakeupUs = holdUs
+                    return false
+                }
+            }
+            pendingWakeupUs = C.TIME_UNSET
+            return super.processOutputBuffer(
+                positionUs, elapsedRealtimeUs, codec, buffer, bufferIndex, bufferFlags, sampleCount,
+                bufferPresentationTimeUs, isDecodeOnlyBuffer, isLastBuffer, format,
+            )
+        }
+
+        override fun getDurationToProgressUs(
+            positionUs: Long,
+            elapsedRealtimeUs: Long,
+            isOnBufferAvailableListenerRegistered: Boolean,
+        ): Long {
+            val base = super.getDurationToProgressUs(positionUs, elapsedRealtimeUs, isOnBufferAvailableListenerRegistered)
+            if (state != Renderer.STATE_STARTED || !usingTextureSurface) return base
+            return textureProgressDelayUs(base, pendingWakeupUs, playbackSpeed, currentStreamFrameRate)
+        }
+    }
+
+    @androidx.annotation.OptIn(ExperimentalApi::class)
     private fun ensurePlayer(): ExoPlayer {
         exo?.let { return it }
-        val p = ExoPlayer.Builder(context)
+        val p = ExoPlayer.Builder(context, buildRenderersFactory())
+            .experimentalSetDynamicSchedulingEnabled(true)
             // A muted preview never takes audio focus: whatever the user is listening to keeps playing.
             .setAudioAttributes(mediaAttributes, !preview || !previewMuted)
             .setHandleAudioBecomingNoisy(true)
@@ -1362,6 +1570,7 @@ internal class PiliPlayerController(
     }
 
     private fun prepareLive(playWhenReady: Boolean) {
+        currentStreamFrameRate = -1f
         val url = liveCandidates.getOrNull(urlAttempt)
         if (url == null) {
             phase = PlayerPhase.Error("没有可用的播放地址")
@@ -1422,9 +1631,11 @@ internal class PiliPlayerController(
 
     private fun buildSource(pi: PlayInfo): MediaSource? {
         sourceAudioOnly = false
+        currentStreamFrameRate = -1f
         localMedia?.let { return it.source(context, ::metadataItem) }
         if (pi.isDash) {
             val v = StreamPicker.video(pi, currentQn, currentCodec) ?: return null
+            currentStreamFrameRate = parseStreamFrameRate(v.frameRate)
             currentQn = v.id
             currentCodec = v.codecId
             if (v.width > 0 && v.height > 0 && !firstFrameRendered) videoAspect = v.width.toFloat() / v.height
@@ -1449,6 +1660,7 @@ internal class PiliPlayerController(
             // 仅听声音: the audio stream alone (nothing to download or decode for the picture).
             if (audioOnly) {
                 sourceAudioOnly = true
+                currentStreamFrameRate = -1f
                 return progressiveFactory.createMediaSource(metadataItem(aUrl))
             }
             val audioSource = progressiveFactory.createMediaSource(MediaItem.fromUri(aUrl))

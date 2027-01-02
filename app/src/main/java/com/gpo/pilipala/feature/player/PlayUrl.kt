@@ -27,6 +27,16 @@ internal data class MediaStream(
     val frameRate: String,
 )
 
+/** DASH reports decimal rates and NTSC ratios. Use the same unknown value as Format.NO_VALUE. */
+internal fun parseStreamFrameRate(raw: String): Float {
+    val parts = raw.trim().split('/', limit = 2)
+    val numerator = parts[0].trim().toFloatOrNull() ?: return -1f
+    val denominator = if (parts.size == 1) 1f else parts[1].trim().toFloatOrNull() ?: return -1f
+    if (denominator <= 0f) return -1f
+    val fps = numerator / denominator
+    return if (fps.isFinite() && fps > 0f && fps <= 1000f) fps else -1f
+}
+
 internal data class DurlSegment(val urls: List<String>, val lengthMs: Long)
 
 internal data class QualityOption(val qn: Int, val label: String, val available: Boolean)
